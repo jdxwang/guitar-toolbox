@@ -163,6 +163,7 @@ export interface GuitarToolboxApi {
   setVolume: (volume: number) => Promise<AppConfigSnapshot>;
   setStartTimerWithMetronome: (enabled: boolean) => Promise<AppConfigSnapshot>;
   chooseLibraryFolder: () => Promise<string | null>;
+  confirmLibraryFolder: (libraryPath: string) => Promise<boolean>;
   openLibrary: (libraryPath: string, options?: { force?: boolean }) => Promise<OpenLibraryResult>;
   reloadLibrary: () => Promise<OpenLibraryResult>;
   closeLibrary: () => Promise<void>;

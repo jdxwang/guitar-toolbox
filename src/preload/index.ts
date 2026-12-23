@@ -18,6 +18,8 @@ const api: GuitarToolboxApi = {
   setStartTimerWithMetronome: (enabled: boolean) =>
     ipcRenderer.invoke('app:setStartTimerWithMetronome', enabled),
   chooseLibraryFolder: () => ipcRenderer.invoke('library:chooseFolder'),
+  confirmLibraryFolder: (libraryPath: string) =>
+    ipcRenderer.invoke('library:confirmFolder', libraryPath),
   openLibrary: (libraryPath: string, options?: { force?: boolean }) =>
     ipcRenderer.invoke('library:open', libraryPath, options),
   reloadLibrary: () => ipcRenderer.invoke('library:reload'),

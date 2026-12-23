@@ -261,6 +261,17 @@ export const App: React.FC = () => {
     [handleOpenResult]
   );
 
+  const openManualLibraryPath = useCallback(
+    async (targetPath: string) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) return;
+      const confirmed = await window.guitarToolbox.confirmLibraryFolder(trimmed);
+      if (!confirmed) return;
+      await openLibraryPath(trimmed);
+    },
+    [openLibraryPath]
+  );
+
   // Boot: load local config and reopen saved library if present
   useEffect(() => {
     let active = true;
@@ -1230,7 +1241,7 @@ export const App: React.FC = () => {
                           type="button"
                           className="btn"
                           disabled={!manualPath.trim()}
-                          onClick={() => void openLibraryPath(manualPath)}
+                          onClick={() => void openManualLibraryPath(manualPath)}
                         >
                           Open
                         </button>

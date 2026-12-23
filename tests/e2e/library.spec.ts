@@ -142,6 +142,9 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
       },
     });
     try {
+      await appB.evaluate(({ dialog }) => {
+        dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+      });
       const pageB = await appB.firstWindow();
       await pageB.waitForLoadState('domcontentloaded');
       await pageB.getByLabel('Or enter a library folder path').fill(libraryDir);

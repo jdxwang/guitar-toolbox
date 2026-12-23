@@ -150,7 +150,11 @@ test('PDF reader performance targets: 200 MB 300-page scanned songbook (< 3000 m
 
   const app = await electron.launch({
     args: [path.resolve('.')],
-    env: { ...process.env, GUITAR_TOOLBOX_USER_DATA: userData },
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: userData,
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
   });
 
   try {

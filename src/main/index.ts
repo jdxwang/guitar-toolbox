@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, powerMonitor, session } from 'electron';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   CreateSongInputSchema,
@@ -30,6 +30,22 @@ let configStore: LocalConfigStore | null = null;
 let practiceStore: LocalPracticeStore | null = null;
 let libraryStore: LibraryStore | null = null;
 let isCleaningUp = false;
+const approvedLibraryPaths = new Set<string>();
+const lockedLibraryPaths = new Set<string>();
+const RENDERER_DIST_DIR = path.resolve(__dirname, '../renderer');
+
+function approveLibraryPath(libraryPath: string): string {
+  const resolved = path.resolve(libraryPath);
+  approvedLibraryPaths.add(resolved);
+  return resolved;
+}
+
+async function ensureSavedLibraryApproved(): Promise<void> {
+  const cfg = await getConfigStore().load();
+  if (cfg.libraryPath) {
+    approveLibraryPath(cfg.libraryPath);
+  }
+}
 
 function isTestIpcEnabled(): boolean {
   return !app.isPackaged && process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1';
@@ -73,9 +89,31 @@ function isAllowedNavigationUrl(targetUrl: string): boolean {
   return targetUrl === entryUrl || targetUrl.startsWith(`${entryUrl}#`) || targetUrl.startsWith(`${entryUrl}?`);
 }
 
+function isAllowedFileUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'file:') {
+      return false;
+    }
+    // Reject UNC or remote-host file URLs (e.g. file://server/share/...)
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+      return false;
+    }
+    const filePath = fileURLToPath(parsed);
+    const resolved = path.resolve(filePath);
+    const rel = path.relative(RENDERER_DIST_DIR, resolved);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  } catch {
+    return false;
+  }
+}
+
 function isAllowedRequestUrl(url: string): boolean {
-  if (url.startsWith('file://') || url.startsWith('data:') || url.startsWith('blob:')) {
+  if (url.startsWith('data:') || url.startsWith('blob:')) {
     return true;
+  }
+  if (url.startsWith('file://')) {
+    return isAllowedFileUrl(url);
   }
   if (!app.isPackaged) {
     if (url.startsWith('devtools://')) {
@@ -145,6 +183,7 @@ async function createWindow(): Promise<void> {
       webSecurity: true,
       allowRunningInsecureContent: false,
       webviewTag: false,
+      spellcheck: false,
       backgroundThrottling: false,
     },
   });
@@ -213,6 +252,9 @@ async function createWindow(): Promise<void> {
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getConfig', async () => {
     const cfg = await getConfigStore().load();
+    if (cfg.libraryPath) {
+      approveLibraryPath(cfg.libraryPath);
+    }
     return {
       deviceId: cfg.deviceId,
       libraryPath: cfg.libraryPath,
@@ -275,20 +317,77 @@ function registerIpcHandlers(): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
-    return result.filePaths[0] ?? null;
+    const chosen = result.filePaths[0] ?? null;
+    if (chosen) {
+      approveLibraryPath(chosen);
+    }
+    return chosen;
+  });
+
+  ipcMain.handle('library:confirmFolder', async (_event, rawPath: unknown) => {
+    const trimmed = z.string().trim().min(1).parse(rawPath);
+    await ensureSavedLibraryApproved();
+    const resolved = path.resolve(trimmed);
+    if (approvedLibraryPaths.has(resolved)) {
+      return true;
+    }
+    if (isTestIpcEnabled()) {
+      approveLibraryPath(resolved);
+      return true;
+    }
+    const win = mainWindow ?? undefined;
+    const dialogOptions = {
+      type: 'question' as const,
+      title: 'Open Library Folder',
+      message: 'Open this folder as a guitar-toolbox library?',
+      detail: resolved,
+      buttons: ['Cancel', 'Open Folder'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    const response = win
+      ? await dialog.showMessageBox(win, dialogOptions)
+      : await dialog.showMessageBox(dialogOptions);
+    if (response.response === 1) {
+      approveLibraryPath(resolved);
+      return true;
+    }
+    return false;
   });
 
   ipcMain.handle(
     'library:open',
     async (_event, rawPath: unknown, rawOptions?: unknown) => {
-      const libraryPath = z.string().min(1).parse(rawPath);
+      const libraryPath = z.string().trim().min(1).parse(rawPath);
       const options = z
         .object({ force: z.boolean().optional() })
         .optional()
         .parse(rawOptions);
+      await ensureSavedLibraryApproved();
+      const resolved = path.resolve(libraryPath);
+      if (!approvedLibraryPaths.has(resolved)) {
+        return {
+          status: 'error' as const,
+          message:
+            'This folder has not been approved. Choose or confirm the library folder before opening it.',
+        };
+      }
+      if (options?.force && !lockedLibraryPaths.has(resolved)) {
+        return {
+          status: 'error' as const,
+          message: 'Force-opening a library is only allowed after a lock warning for that folder.',
+        };
+      }
       const store = await getLibraryStore();
-      const result = await store.open(libraryPath, { force: options?.force });
+      const allowForce = Boolean(options?.force && lockedLibraryPaths.has(resolved));
+      const result = await store.open(resolved, { force: allowForce });
+      if (result.status === 'locked') {
+        lockedLibraryPaths.add(resolved);
+      } else {
+        lockedLibraryPaths.delete(resolved);
+      }
       if (result.status === 'opened') {
+        approveLibraryPath(result.state.libraryPath);
         await getConfigStore().update((curr) => ({
           ...curr,
           libraryPath: result.state.libraryPath,
@@ -568,6 +667,9 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(async () => {
+  // Disable built-in spellchecker so Chromium never downloads dictionaries
+  session.defaultSession.setSpellCheckerEnabled(false);
+
   // Deny all unneeded browser permission requests (camera, mic, geolocation, notifications, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
     callback(false);

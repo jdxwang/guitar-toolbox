@@ -10,6 +10,7 @@ import {
   LibraryStore,
   runDailyBackup,
 } from '../../src/main/storage/libraryStore';
+import { getPdfPageCount } from '../../src/main/storage/pdfMeta';
 
 async function createMinimalPdf(filePath: string): Promise<void> {
   const doc = await PDFDocument.create();
@@ -466,5 +467,26 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     expect(opened.status).toBe('opened');
     await fs.access(path.join(interruptedDir, 'library.json'));
     await store.close();
+  });
+
+  it('isolates PDF page counting and rejects empty, oversized, or corrupted PDFs cleanly', async () => {
+    const validPdf = path.join(tmpRoot, 'valid.pdf');
+    await createMinimalPdf(validPdf);
+    expect(await getPdfPageCount(validPdf)).toBe(1);
+
+    // Oversized PDF rejected before loading into memory
+    await expect(getPdfPageCount(validPdf, { maxBytes: 10 })).rejects.toThrow(
+      /maximum supported size/i
+    );
+
+    // Empty PDF rejected
+    const emptyPdf = path.join(tmpRoot, 'empty.pdf');
+    await fs.writeFile(emptyPdf, '', 'utf8');
+    await expect(getPdfPageCount(emptyPdf)).rejects.toThrow(/empty/i);
+
+    // Corrupted/crafted PDF rejected cleanly inside isolated worker
+    const corruptPdf = path.join(tmpRoot, 'corrupt.pdf');
+    await fs.writeFile(corruptPdf, '%PDF-1.7\nnot-valid-pdf-objects\n', 'utf8');
+    await expect(getPdfPageCount(corruptPdf)).rejects.toThrow(/Could not read PDF file/i);
   });
 });
