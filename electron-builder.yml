@@ -1,0 +1,23 @@
+appId: com.guitartoolbox.app
+productName: guitar-toolbox
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+mac:
+  category: public.app-category.music
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+win:
+  signAndEditExecutable: false
+  target:
+    - target: zip
+      arch:
+        - x64
