@@ -10,7 +10,11 @@ import {
   parseDurationInput,
   PracticeTimerEngine,
 } from '../../src/core/practiceTracker';
-import { LibraryStore, runDailyBackup } from '../../src/main/storage/libraryStore';
+import {
+  BACKUP_MARKER_FILENAME,
+  LibraryStore,
+  runDailyBackup,
+} from '../../src/main/storage/libraryStore';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
 
 describe('PracticeTimerEngine core logic', () => {
@@ -293,14 +297,31 @@ describe('Practice log cross-device edits, retry queue, truncated lines, and dai
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-practice-backup-'));
     try {
       const store = new LibraryStore('device-a');
-      await store.open(tmpDir, { disableAutoRefresh: true, now: new Date('2026-12-23T08:00:00Z') });
+      const opened = await store.open(tmpDir, {
+        disableAutoRefresh: true,
+        now: new Date('2026-12-23T08:00:00Z'),
+      });
+      expect(opened.status).toBe('opened');
+      if (opened.status !== 'opened') throw new Error('expected opened');
+      const libraryId = opened.state.meta.libraryId;
       await fs.writeFile(path.join(tmpDir, 'pdfs', 'huge.pdf'), 'PDFBYTES', 'utf8');
 
-      // Seed 15 older daily backup directories
+      // Seed 15 older daily backup directories with matching library markers
       const backupsRoot = path.join(tmpDir, 'backups');
       for (let day = 1; day <= 15; day += 1) {
         const d = `2026-11-${String(day).padStart(2, '0')}`;
-        await fs.mkdir(path.join(backupsRoot, d), { recursive: true });
+        const dirPath = path.join(backupsRoot, d);
+        await fs.mkdir(dirPath, { recursive: true });
+        await fs.writeFile(
+          path.join(dirPath, BACKUP_MARKER_FILENAME),
+          JSON.stringify({
+            schemaVersion: 1,
+            libraryId,
+            backupDate: d,
+            createdAt: `2026-11-${String(day).padStart(2, '0')}T08:00:00.000Z`,
+          }),
+          'utf8'
+        );
       }
 
       // Run backup for a new day (2026-12-24)

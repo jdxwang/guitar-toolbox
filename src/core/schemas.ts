@@ -3,15 +3,30 @@ import { CURRENT_SCHEMA_VERSION } from './constants';
 
 const SchemaVersionSchema = z.number().int().min(1).max(CURRENT_SCHEMA_VERSION);
 
+export const SafeIdSchema = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9_-]{1,128}$/,
+    'ID must contain only letters, digits, hyphens, and underscores (1-128 characters)'
+  );
+
 export const LibraryMetaSchema = z.object({
   schemaVersion: SchemaVersionSchema,
-  libraryId: z.string().min(1),
+  libraryId: SafeIdSchema,
   createdAt: z.string().datetime(),
 });
 export type LibraryMeta = z.infer<typeof LibraryMetaSchema>;
 
+export const BackupMarkerSchema = z.object({
+  schemaVersion: SchemaVersionSchema,
+  libraryId: SafeIdSchema,
+  backupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  createdAt: z.string().datetime(),
+});
+export type BackupMarker = z.infer<typeof BackupMarkerSchema>;
+
 export const CustomTuningSchema = z.object({
-  id: z.string().min(1),
+  id: SafeIdSchema,
   name: z.string().trim().min(1).max(60),
   notes: z.array(z.string().min(1)).length(6),
   writtenShift: z.number().int().min(-12).max(12).default(0),
@@ -46,7 +61,7 @@ export const MutedBarsConfigSchema = z.object({
 });
 
 export const MetronomePresetSchema = z.object({
-  id: z.string().min(1),
+  id: SafeIdSchema,
   name: z.string().trim().min(1).max(80),
   bpm: z.number().int().min(20).max(300),
   timeSignature: TimeSignatureSchema,
@@ -71,7 +86,7 @@ export type LibrarySettings = z.infer<typeof SettingsSchema>;
 
 export const LockSchema = z.object({
   schemaVersion: SchemaVersionSchema,
-  deviceId: z.string().min(1),
+  deviceId: SafeIdSchema,
   hostname: z.string().min(1),
   platform: z.string().min(1),
   acquiredAt: z.string().datetime(),
@@ -81,7 +96,7 @@ export type LibraryLock = z.infer<typeof LockSchema>;
 
 export const DocumentRecordSchema = z.object({
   schemaVersion: SchemaVersionSchema,
-  id: z.string().min(1),
+  id: SafeIdSchema,
   originalFileName: z.string().min(1),
   storedRelativePath: z.string().min(1),
   sha256: z.string().min(1),
@@ -92,9 +107,9 @@ export type DocumentRecord = z.infer<typeof DocumentRecordSchema>;
 
 export const PdfAttachmentSchema = z
   .object({
-    id: z.string().min(1),
+    id: SafeIdSchema,
     type: z.literal('pdf'),
-    documentId: z.string().min(1),
+    documentId: SafeIdSchema,
     startPage: z.number().int().min(1),
     endPage: z.number().int().min(1),
   })
@@ -110,7 +125,7 @@ export const SongKeySchema = z.object({
 export type SongKey = z.infer<typeof SongKeySchema>;
 
 export const SectionSchema = z.object({
-  id: z.string().min(1),
+  id: SafeIdSchema,
   name: z.string().min(1),
   page: z.number().int().min(1).nullable().optional(),
   targetBpm: z.number().int().min(20).max(300).nullable().optional(),
@@ -119,12 +134,12 @@ export type SongSection = z.infer<typeof SectionSchema>;
 
 export const SongRecordSchema = z.object({
   schemaVersion: SchemaVersionSchema,
-  id: z.string().min(1),
+  id: SafeIdSchema,
   title: z.string().min(1),
   artist: z.string().default(''),
   attachments: z.array(PdfAttachmentSchema).min(1),
   key: SongKeySchema.nullable().optional(),
-  tuningId: z.string().min(1).nullable().optional(),
+  tuningId: SafeIdSchema.nullable().optional(),
   capo: z.number().int().min(0).max(12).default(0),
   targetBpm: z.number().int().min(20).max(300).nullable().optional(),
   timeSignature: TimeSignatureSchema.nullable().optional(),
@@ -138,8 +153,8 @@ export type SongRecord = z.infer<typeof SongRecordSchema>;
 export const PracticeActivitySchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('song'),
-    songId: z.string().min(1),
-    sectionId: z.string().min(1).nullable(),
+    songId: SafeIdSchema,
+    sectionId: SafeIdSchema.nullable(),
   }),
   z.object({
     type: z.literal('exercise'),
@@ -149,11 +164,11 @@ export const PracticeActivitySchema = z.discriminatedUnion('type', [
 
 export const PracticeRecordSchema = z.object({
   schemaVersion: SchemaVersionSchema,
-  id: z.string().min(1),
+  id: SafeIdSchema,
   revision: z.number().int().min(1),
   deleted: z.boolean(),
-  groupId: z.string().min(1),
-  deviceId: z.string().min(1),
+  groupId: SafeIdSchema,
+  deviceId: SafeIdSchema,
   source: z.enum(['timer', 'manual']),
   activity: PracticeActivitySchema,
   startedAt: z.string().datetime(),
@@ -192,8 +207,8 @@ export const SongViewStateSchema = z.object({
 export type StoredSongViewState = z.infer<typeof SongViewStateSchema>;
 
 export const PracticeDraftRecordSchema = z.object({
-  id: z.string().min(1),
-  groupId: z.string().min(1),
+  id: SafeIdSchema,
+  groupId: SafeIdSchema,
   activity: PracticeActivitySchema,
   startedAt: z.string().datetime(),
   localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -206,13 +221,13 @@ export const RecoverySnapshotSchema = z.object({
   schemaVersion: z.literal(1),
   libraryPath: z.string().min(1),
   savedAt: z.string().datetime(),
-  groupId: z.string().min(1),
+  groupId: SafeIdSchema,
   completedDrafts: z.array(PracticeDraftRecordSchema),
   currentDraft: PracticeDraftRecordSchema.nullable(),
 });
 
 export const LocalConfigSchema = z.object({
-  deviceId: z.string().min(1),
+  deviceId: SafeIdSchema,
   libraryPath: z.string().min(1).nullable().default(null),
   theme: z.enum(['light', 'dark']).default('light'),
   volume: z.number().min(0).max(1).default(0.8),

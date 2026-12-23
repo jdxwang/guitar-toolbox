@@ -32,12 +32,14 @@ import {
   mergePracticeRecords,
 } from '../../core/practiceTracker';
 import {
+  BackupMarkerSchema,
   CustomTuningSchema,
   detectNewerSchemaVersion,
   DocumentRecordSchema,
   LibraryMetaSchema,
   MetronomePresetSchema,
   PracticeRecordSchema,
+  SafeIdSchema,
   SettingsSchema,
   SongRecordSchema,
   type CustomTuning,
@@ -56,9 +58,21 @@ import {
   refreshLibraryLock,
   releaseLibraryLock,
 } from './libraryLock';
+import {
+  copyLibraryFileToPath,
+  isLibraryPathError,
+  openLibraryFileAppend,
+  openLibraryFileReadOnly,
+  readLibraryFileBytes,
+  readLibraryFileText,
+  resolveLibraryPath,
+} from './libraryPath';
 import { computeFileSha256, getPdfPageCount } from './pdfMeta';
 
 const SUBDIRS = ['pdfs', 'documents', 'songs', 'sessions', 'backups'] as const;
+const SUBDIR_SET = new Set<string>(SUBDIRS);
+export const BACKUP_MARKER_FILENAME = '.guitar-toolbox-backup.json';
+const IGNORED_EMPTY_DIR_ENTRIES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 export interface OpenOptions {
   force?: boolean;
@@ -75,7 +89,7 @@ export class LibraryStore {
   private readonly openPdfHandles = new Map<string, fs.FileHandle>();
 
   constructor(deviceId: string) {
-    this.deviceId = deviceId;
+    this.deviceId = SafeIdSchema.parse(deviceId);
   }
 
   getState(): LibraryState | null {
@@ -105,7 +119,20 @@ export class LibraryStore {
     }
 
     try {
-      await fs.mkdir(resolvedPath, { recursive: true });
+      const rootStat = await fs.stat(resolvedPath).catch((err) => {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') return null;
+        throw err;
+      });
+      if (rootStat && !rootStat.isDirectory()) {
+        return {
+          status: 'error',
+          message: 'Selected library path is not a folder.',
+        };
+      }
+      if (!rootStat) {
+        await fs.mkdir(resolvedPath, { recursive: true });
+      }
     } catch (err) {
       return {
         status: 'error',
@@ -113,12 +140,23 @@ export class LibraryStore {
       };
     }
 
-    const metaPath = path.join(resolvedPath, 'library.json');
+    let metaPath: string;
+    try {
+      metaPath = await resolveLibraryPath(resolvedPath, ['library.json']);
+    } catch (err) {
+      return {
+        status: 'error',
+        message: isLibraryPathError(err)
+          ? 'Refusing to open library: library.json is a symbolic link or invalid path.'
+          : `Could not access library.json: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
     let meta: LibraryMeta | null = null;
     let isNewLibrary = false;
 
     try {
-      const rawText = await fs.readFile(metaPath, 'utf8');
+      const rawText = await readLibraryFileText(resolvedPath, ['library.json']);
       const rawJson: unknown = JSON.parse(rawText);
       const newer = detectNewerSchemaVersion(rawJson);
       if (newer !== null) {
@@ -133,6 +171,12 @@ export class LibraryStore {
       }
       meta = parsed.data;
     } catch (err) {
+      if (isLibraryPathError(err)) {
+        return {
+          status: 'error',
+          message: 'Refusing to open library: library.json is a symbolic link or invalid path.',
+        };
+      }
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
         isNewLibrary = true;
@@ -144,8 +188,94 @@ export class LibraryStore {
       }
     }
 
+    // Refuse to initialize a new library inside a non-empty folder, while still
+    // allowing recovery if an earlier first setup left only empty app subfolders.
+    if (isNewLibrary) {
+      try {
+        const existingEntries = await fs.readdir(resolvedPath);
+        const meaningfulEntries = existingEntries.filter(
+          (name) => !IGNORED_EMPTY_DIR_ENTRIES.has(name)
+        );
+        for (const entryName of meaningfulEntries) {
+          if (!SUBDIR_SET.has(entryName)) {
+            return {
+              status: 'error',
+              message:
+                'Selected folder is not empty and does not contain a guitar-toolbox library. Choose an empty folder or an existing library folder.',
+            };
+          }
+          const subPath = await resolveLibraryPath(resolvedPath, [entryName]);
+          const subStat = await fs.lstat(subPath);
+          if (!subStat.isDirectory()) {
+            return {
+              status: 'error',
+              message:
+                'Selected folder is not empty and does not contain a guitar-toolbox library. Choose an empty folder or an existing library folder.',
+            };
+          }
+          const subEntries = (await fs.readdir(subPath)).filter(
+            (name) => !IGNORED_EMPTY_DIR_ENTRIES.has(name)
+          );
+          if (subEntries.length > 0) {
+            return {
+              status: 'error',
+              message:
+                'Selected folder is not empty and does not contain a guitar-toolbox library. Choose an empty folder or an existing library folder.',
+            };
+          }
+        }
+      } catch (err) {
+        if (isLibraryPathError(err)) {
+          return {
+            status: 'error',
+            message:
+              'Refusing to open library: folder contains a symbolic link or invalid subfolder.',
+          };
+        }
+        return {
+          status: 'error',
+          message: `Could not inspect library folder: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
+    // Refuse any library subfolder that is a symbolic link or non-directory
+    for (const subdir of SUBDIRS) {
+      try {
+        const subdirPath = await resolveLibraryPath(resolvedPath, [subdir]);
+        const stat = await fs.lstat(subdirPath).catch((err) => {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT') return null;
+          throw err;
+        });
+        if (stat && !stat.isDirectory()) {
+          return {
+            status: 'error',
+            message: `Refusing to open library: "${subdir}" must be a folder.`,
+          };
+        }
+      } catch (err) {
+        return {
+          status: 'error',
+          message: isLibraryPathError(err)
+            ? `Refusing to open library: "${subdir}" is a symbolic link or invalid folder.`
+            : `Could not verify library folder "${subdir}": ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
     // Check lock before modifying anything
-    const lockCheck = await inspectLibraryLock(resolvedPath, this.deviceId, now);
+    let lockCheck;
+    try {
+      lockCheck = await inspectLibraryLock(resolvedPath, this.deviceId, now);
+    } catch (err) {
+      return {
+        status: 'error',
+        message: isLibraryPathError(err)
+          ? 'Refusing to open library: lock.json is a symbolic link or invalid path.'
+          : `Could not inspect lock.json: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
     if (lockCheck.status === 'newer_schema') {
       return {
         status: 'newer_schema',
@@ -161,12 +291,8 @@ export class LibraryStore {
       };
     }
 
-    // Ensure subdirectories exist
-    for (const subdir of SUBDIRS) {
-      await fs.mkdir(path.join(resolvedPath, subdir), { recursive: true });
-    }
-
-    // Create library.json if new
+    // Create library.json before subdirectories so an interrupted first setup
+    // never leaves subfolders without library.json
     if (isNewLibrary || !meta) {
       meta = {
         schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -174,6 +300,12 @@ export class LibraryStore {
         createdAt: now.toISOString(),
       };
       await writeJsonAtomic(metaPath, meta);
+    }
+
+    // Ensure subdirectories exist
+    for (const subdir of SUBDIRS) {
+      const subdirPath = await resolveLibraryPath(resolvedPath, [subdir]);
+      await fs.mkdir(subdirPath, { recursive: true });
     }
 
     // Acquire lock
@@ -198,7 +330,6 @@ export class LibraryStore {
     let newerVersionFound: number | null = null;
 
     // Load settings.json
-    const settingsPath = path.join(resolvedPath, 'settings.json');
     let settings: LibrarySettings = {
       schemaVersion: CURRENT_SCHEMA_VERSION,
       customTunings: [],
@@ -206,7 +337,7 @@ export class LibraryStore {
       updatedAt: now.toISOString(),
     };
     try {
-      const rawText = await fs.readFile(settingsPath, 'utf8');
+      const rawText = await readLibraryFileText(resolvedPath, ['settings.json']);
       const rawJson: unknown = JSON.parse(rawText);
       const newer = detectNewerSchemaVersion(rawJson);
       if (newer !== null) {
@@ -223,14 +354,22 @@ export class LibraryStore {
         }
       }
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        await writeJsonAtomic(settingsPath, settings);
-      } else {
+      if (isLibraryPathError(err)) {
         damagedFiles.push({
           relativePath: 'settings.json',
-          reason: err instanceof Error ? err.message : 'Unreadable JSON',
+          reason: 'Symbolic link is not allowed inside the library',
         });
+      } else {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') {
+          const settingsPath = await resolveLibraryPath(resolvedPath, ['settings.json']);
+          await writeJsonAtomic(settingsPath, settings);
+        } else {
+          damagedFiles.push({
+            relativePath: 'settings.json',
+            reason: err instanceof Error ? err.message : 'Unreadable JSON',
+          });
+        }
       }
     }
 
@@ -279,7 +418,7 @@ export class LibraryStore {
 
     // Perform daily backup (first launch each day, keep latest 14 days) when writable
     if (!readOnlyReason) {
-      await runDailyBackup(resolvedPath, now).catch(() => {
+      await runDailyBackup(resolvedPath, now, meta.libraryId).catch(() => {
         // Backup errors should not prevent opening the library
       });
     }
@@ -313,7 +452,11 @@ export class LibraryStore {
     await Promise.all(handles.map((h) => h.close().catch(() => {})));
   }
 
-  private async getOrOpenPdfHandle(documentId: string, fullPath: string): Promise<fs.FileHandle> {
+  private async getOrOpenPdfHandle(
+    documentId: string,
+    libraryPath: string,
+    storedRelativePath: string
+  ): Promise<fs.FileHandle> {
     const existing = this.openPdfHandles.get(documentId);
     if (existing) {
       // Refresh LRU order
@@ -332,7 +475,7 @@ export class LibraryStore {
       }
     }
 
-    const handle = await fs.open(fullPath, 'r');
+    const handle = await openLibraryFileReadOnly(libraryPath, storedRelativePath);
     this.openPdfHandles.set(documentId, handle);
     return handle;
   }
@@ -364,7 +507,7 @@ export class LibraryStore {
     for (const existing of state.documents) {
       if (existing.sha256 === sha256) {
         try {
-          const existingFullPath = await this.resolveLibrarySubpath(
+          const existingFullPath = await resolveLibraryPath(
             state.libraryPath,
             existing.storedRelativePath
           );
@@ -390,14 +533,14 @@ export class LibraryStore {
       };
     }
 
-    const pdfsDir = path.join(state.libraryPath, 'pdfs');
+    const pdfsDir = await resolveLibraryPath(state.libraryPath, ['pdfs']);
     await fs.mkdir(pdfsDir, { recursive: true });
     const existingFiles = await fs.readdir(pdfsDir);
 
     const originalFileName = path.basename(sourceFilePath).normalize('NFC');
     const sanitized = sanitizePdfFilename(originalFileName);
     const uniqueName = resolveUniqueFilename(sanitized, existingFiles);
-    const destPath = path.join(pdfsDir, uniqueName);
+    const destPath = await resolveLibraryPath(state.libraryPath, ['pdfs', uniqueName]);
 
     await copyFileAtomic(sourceFilePath, destPath);
 
@@ -411,7 +554,10 @@ export class LibraryStore {
       importedAt: new Date().toISOString(),
     };
 
-    const docJsonPath = path.join(state.libraryPath, 'documents', `${docRecord.id}.json`);
+    const docJsonPath = await resolveLibraryPath(
+      state.libraryPath,
+      ['documents', `${docRecord.id}.json`]
+    );
     await writeJsonAtomic(docJsonPath, docRecord);
 
     state.documents = [...state.documents, docRecord];
@@ -441,7 +587,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const songPath = path.join(state.libraryPath, 'songs', `${song.id}.json`);
+    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${song.id}.json`]);
     await writeJsonAtomic(songPath, song);
 
     state.songs = [...state.songs, song];
@@ -476,7 +622,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const songPath = path.join(state.libraryPath, 'songs', `${updated.id}.json`);
+    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${updated.id}.json`]);
     await writeJsonAtomic(songPath, updated);
 
     state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
@@ -485,17 +631,18 @@ export class LibraryStore {
 
   async setSongArchived(songId: string, archived: boolean): Promise<SongRecord> {
     const state = this.requireWritableState();
-    const existing = state.songs.find((s) => s.id === songId);
+    const safeId = SafeIdSchema.parse(songId);
+    const existing = state.songs.find((s) => s.id === safeId);
     if (!existing) {
-      throw new Error(`Song not found: ${songId}`);
+      throw new Error(`Song not found: ${safeId}`);
     }
 
-    const updated: SongRecord = {
+    const updated: SongRecord = SongRecordSchema.parse({
       ...existing,
       archived,
       updatedAt: new Date().toISOString(),
-    };
-    const songPath = path.join(state.libraryPath, 'songs', `${updated.id}.json`);
+    });
+    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${updated.id}.json`]);
     await writeJsonAtomic(songPath, updated);
 
     state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
@@ -504,30 +651,30 @@ export class LibraryStore {
 
   async deleteSong(songId: string): Promise<void> {
     const state = this.requireWritableState();
-    const existing = state.songs.find((s) => s.id === songId);
+    const safeId = SafeIdSchema.parse(songId);
+    const existing = state.songs.find((s) => s.id === safeId);
     if (!existing) {
-      throw new Error(`Song not found: ${songId}`);
+      throw new Error(`Song not found: ${safeId}`);
     }
 
     // Re-check sessions on disk to make sure no practice records exist
     const historyCheck = await scanPracticeHistory(state.libraryPath);
     state.songIdsWithHistory = Array.from(historyCheck.songIds);
-    if (historyCheck.songIds.has(songId)) {
+    if (historyCheck.songIds.has(safeId)) {
       throw new Error(
         'This song has practice history and cannot be permanently deleted. Archive it instead.'
       );
     }
 
-    const songPath = path.join(state.libraryPath, 'songs', `${songId}.json`);
+    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${safeId}.json`]);
     await fs.unlink(songPath);
-    state.songs = state.songs.filter((s) => s.id !== songId);
+    state.songs = state.songs.filter((s) => s.id !== safeId);
   }
 
   async readDocumentPdfBytes(documentId: string): Promise<Uint8Array> {
-    const fullPath = await this.resolveDocumentPdfPath(documentId);
+    const { libraryPath, storedRelativePath } = this.requireDocumentRecord(documentId);
     try {
-      const buffer = await fs.readFile(fullPath);
-      return new Uint8Array(buffer);
+      return await readLibraryFileBytes(libraryPath, storedRelativePath);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
@@ -538,9 +685,11 @@ export class LibraryStore {
   }
 
   async getDocumentPdfInfo(documentId: string): Promise<{ fileSize: number }> {
-    const fullPath = await this.resolveDocumentPdfPath(documentId);
+    const { libraryPath, storedRelativePath } = this.requireDocumentRecord(documentId);
+    let handle: fs.FileHandle | null = null;
     try {
-      const stat = await fs.stat(fullPath);
+      handle = await openLibraryFileReadOnly(libraryPath, storedRelativePath);
+      const stat = await handle.stat();
       return { fileSize: stat.size };
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -548,6 +697,10 @@ export class LibraryStore {
         throw new Error('PDF_MISSING: The PDF file is missing from the library.', { cause: err });
       }
       throw err;
+    } finally {
+      if (handle) {
+        await handle.close().catch(() => {});
+      }
     }
   }
 
@@ -556,7 +709,9 @@ export class LibraryStore {
     start: number,
     end: number
   ): Promise<Uint8Array> {
-    const fullPath = await this.resolveDocumentPdfPath(documentId);
+    const { libraryPath, storedRelativePath } = this.requireDocumentRecord(documentId);
+    // Validate the relative path even for zero-length reads
+    await resolveLibraryPath(libraryPath, storedRelativePath);
     const safeStart = Math.max(0, Math.floor(start));
     const safeEnd = Math.max(safeStart, Math.floor(end));
     const length = safeEnd - safeStart;
@@ -566,7 +721,7 @@ export class LibraryStore {
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const handle = await this.getOrOpenPdfHandle(documentId, fullPath);
+        const handle = await this.getOrOpenPdfHandle(documentId, libraryPath, storedRelativePath);
         const buffer = Buffer.allocUnsafe(length);
         const { bytesRead } = await handle.read(buffer, 0, length, safeStart);
         return new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead);
@@ -588,7 +743,10 @@ export class LibraryStore {
     return new Uint8Array(0);
   }
 
-  private async resolveDocumentPdfPath(documentId: string): Promise<string> {
+  private requireDocumentRecord(documentId: string): {
+    libraryPath: string;
+    storedRelativePath: string;
+  } {
     if (!this.state) {
       throw new Error('No library is currently open.');
     }
@@ -596,7 +754,7 @@ export class LibraryStore {
     if (!doc) {
       throw new Error(`PDF_MISSING: Document record not found (${documentId}).`);
     }
-    return this.resolveLibrarySubpath(this.state.libraryPath, doc.storedRelativePath);
+    return { libraryPath: this.state.libraryPath, storedRelativePath: doc.storedRelativePath };
   }
 
   private validateSongAttachmentsAndSections(
@@ -650,7 +808,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
     await writeJsonAtomic(settingsPath, updatedSettings);
     state.settings = updatedSettings;
     return updatedSettings.metronomePresets;
@@ -677,7 +835,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
     await writeJsonAtomic(settingsPath, updatedSettings);
     state.settings = updatedSettings;
     return updatedSettings.metronomePresets;
@@ -693,7 +851,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
     await writeJsonAtomic(settingsPath, updatedSettings);
     state.settings = updatedSettings;
     return updatedSettings.metronomePresets;
@@ -732,7 +890,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
     await writeJsonAtomic(settingsPath, updatedSettings);
     state.settings = updatedSettings;
     return updatedSettings.customTunings;
@@ -748,7 +906,7 @@ export class LibraryStore {
       updatedAt: new Date().toISOString(),
     });
 
-    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
     await writeJsonAtomic(settingsPath, updatedSettings);
     state.settings = updatedSettings;
     return updatedSettings.customTunings;
@@ -834,7 +992,7 @@ export class LibraryStore {
     // Verify library root is currently accessible (fails fast on disconnected network drive)
     await fs.access(state.libraryPath);
 
-    const deviceDir = path.join(state.libraryPath, 'sessions', this.deviceId);
+    const deviceDir = await resolveLibraryPath(state.libraryPath, ['sessions', this.deviceId]);
     await fs.mkdir(deviceDir, { recursive: true });
 
     // Group by target month file
@@ -851,8 +1009,11 @@ export class LibraryStore {
     }
 
     for (const [monthKey, monthRecords] of byMonth.entries()) {
-      const filePath = path.join(deviceDir, `${monthKey}.jsonl`);
-      await appendJsonlRecordsIdempotent(filePath, monthRecords);
+      await appendJsonlRecordsIdempotent(
+        state.libraryPath,
+        ['sessions', this.deviceId, `${monthKey}.jsonl`],
+        monthRecords
+      );
     }
 
     // Merge into in-memory state
@@ -862,77 +1023,6 @@ export class LibraryStore {
     state.songIdsWithHistory = Array.from(derived.songIds);
     state.lastPractisedBpmBySongId = derived.lastPractisedBpmBySongId;
     return state.practiceRecords;
-  }
-
-  private async resolveLibrarySubpath(
-    libraryPath: string,
-    relativePosixPath: string
-  ): Promise<string> {
-    if (
-      !relativePosixPath ||
-      relativePosixPath.includes('\0') ||
-      relativePosixPath.includes('\\') ||
-      relativePosixPath.startsWith('/') ||
-      /^[a-zA-Z]:/.test(relativePosixPath)
-    ) {
-      throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
-    }
-
-    const segments = relativePosixPath.split('/');
-    if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
-      throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
-    }
-
-    const resolvedRoot = path.resolve(libraryPath);
-    const normalized = path.resolve(resolvedRoot, ...segments);
-    const rel = path.relative(resolvedRoot, normalized);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
-    }
-
-    // Also resolve symlinks to ensure no link inside the library escapes the root
-    const realRoot = await fs.realpath(resolvedRoot);
-    try {
-      const realTarget = await fs.realpath(normalized);
-      const realRel = path.relative(realRoot, realTarget);
-      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
-        throw new Error(`Invalid symlink path outside library: ${relativePosixPath}`);
-      }
-      return realTarget;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        // Distinguish a dangling symlink escaping the library from a genuinely missing file
-        try {
-          const lstat = await fs.lstat(normalized);
-          if (lstat.isSymbolicLink()) {
-            throw new Error(`Invalid symlink path outside library: ${relativePosixPath}`, {
-              cause: err,
-            });
-          }
-        } catch (lstatErr) {
-          if (lstatErr instanceof Error && lstatErr.message.startsWith('Invalid symlink')) {
-            throw lstatErr;
-          }
-        }
-        // Check that parent directory (if it exists) is also inside realRoot
-        try {
-          const realParent = await fs.realpath(path.dirname(normalized));
-          const parentRel = path.relative(realRoot, realParent);
-          if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
-            throw new Error(`Invalid symlink path outside library: ${relativePosixPath}`, {
-              cause: err,
-            });
-          }
-        } catch (parentErr) {
-          if (parentErr instanceof Error && parentErr.message.startsWith('Invalid symlink')) {
-            throw parentErr;
-          }
-        }
-        return normalized;
-      }
-      throw err;
-    }
   }
 }
 
@@ -953,7 +1043,7 @@ export async function findContainingGitRepo(targetPath: string): Promise<string 
   }
 }
 
-async function loadJsonDirectory<T>(
+async function loadJsonDirectory<T extends { id: string }>(
   libraryPath: string,
   subdir: string,
   schema: { safeParse: (data: unknown) => { success: true; data: T } | { success: false } }
@@ -962,10 +1052,24 @@ async function loadJsonDirectory<T>(
   damaged: DamagedFileReport[];
   newerVersion: number | null;
 }> {
-  const dirPath = path.join(libraryPath, subdir);
   const records: T[] = [];
   const damaged: DamagedFileReport[] = [];
   let newerVersion: number | null = null;
+
+  let dirPath: string;
+  try {
+    dirPath = await resolveLibraryPath(libraryPath, [subdir]);
+  } catch (err) {
+    damaged.push({
+      relativePath: subdir,
+      reason: isLibraryPathError(err)
+        ? 'Symbolic link is not allowed inside the library'
+        : err instanceof Error
+          ? err.message
+          : 'Invalid directory path',
+    });
+    return { records, damaged, newerVersion };
+  }
 
   let entries: string[];
   try {
@@ -976,10 +1080,9 @@ async function loadJsonDirectory<T>(
 
   const jsonFiles = entries.filter((name) => name.endsWith('.json') && !name.startsWith('.tmp-'));
   for (const fileName of jsonFiles) {
-    const fullPath = path.join(dirPath, fileName);
     const relPath = toPosixRelativePath(subdir, fileName);
     try {
-      const rawText = await fs.readFile(fullPath, 'utf8');
+      const rawText = await readLibraryFileText(libraryPath, [subdir, fileName]);
       const rawJson: unknown = JSON.parse(rawText);
       const newer = detectNewerSchemaVersion(rawJson);
       if (newer !== null) {
@@ -988,6 +1091,14 @@ async function loadJsonDirectory<T>(
       }
       const parsed = schema.safeParse(rawJson);
       if (parsed.success) {
+        const expectedId = fileName.slice(0, -'.json'.length);
+        if (parsed.data.id !== expectedId) {
+          damaged.push({
+            relativePath: relPath,
+            reason: 'Record ID does not match filename',
+          });
+          continue;
+        }
         records.push(parsed.data);
       } else {
         damaged.push({ relativePath: relPath, reason: 'Invalid record schema' });
@@ -995,7 +1106,11 @@ async function loadJsonDirectory<T>(
     } catch (err) {
       damaged.push({
         relativePath: relPath,
-        reason: err instanceof Error ? err.message : 'Unreadable JSON file',
+        reason: isLibraryPathError(err)
+          ? 'Symbolic link is not allowed inside the library'
+          : err instanceof Error
+            ? err.message
+            : 'Unreadable JSON file',
       });
     }
   }
@@ -1004,13 +1119,14 @@ async function loadJsonDirectory<T>(
 }
 
 async function appendJsonlRecordsIdempotent(
-  filePath: string,
+  libraryPath: string,
+  relativeSegments: readonly string[],
   records: readonly PracticeRecord[]
 ): Promise<void> {
   let existingText = '';
   let fileExists = false;
   try {
-    existingText = await fs.readFile(filePath, 'utf8');
+    existingText = await readLibraryFileText(libraryPath, relativeSegments);
     fileExists = true;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -1047,7 +1163,7 @@ async function appendJsonlRecordsIdempotent(
     toWrite.map((r) => JSON.stringify(r)).join('\n') +
     '\n';
 
-  const handle = await fs.open(filePath, 'a');
+  const handle = await openLibraryFileAppend(libraryPath, relativeSegments);
   try {
     await handle.writeFile(payload, 'utf8');
     await handle.sync();
@@ -1060,38 +1176,68 @@ const MAX_DAILY_BACKUPS = 14;
 
 /**
  * On the first launch each day, copies all JSON and JSONL files (excluding pdfs/ and lock.json)
- * into backups/YYYY-MM-DD/ and prunes backup folders beyond the latest 14 days.
+ * into backups/YYYY-MM-DD/ with a library-scoped marker file, and prunes only app-created
+ * backup folders beyond the latest 14 days.
  */
-export async function runDailyBackup(libraryPath: string, now = new Date()): Promise<boolean> {
+export async function runDailyBackup(
+  libraryPath: string,
+  now = new Date(),
+  expectedLibraryId?: string
+): Promise<boolean> {
   const dateKey = formatLocalDate(now);
-  const backupsRoot = path.join(libraryPath, 'backups');
-  const todayDir = path.join(backupsRoot, dateKey);
-
-  try {
-    await fs.access(todayDir);
-    // Today's backup already exists
-    return false;
-  } catch {
-    // Not backed up yet today
+  const backupsRoot = await resolveLibraryPath(libraryPath, ['backups']);
+  const backupsStat = await fs.lstat(backupsRoot).catch((err) => {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') return null;
+    throw err;
+  });
+  if (backupsStat && !backupsStat.isDirectory()) {
+    throw new Error('Cannot run backup: backups path is not a folder.');
   }
 
-  const tmpDir = path.join(backupsRoot, `.tmp-${dateKey}-${crypto.randomUUID()}`);
+  let libraryId: string;
+  if (expectedLibraryId !== undefined) {
+    libraryId = SafeIdSchema.parse(expectedLibraryId);
+  } else {
+    const metaRaw = JSON.parse(await readLibraryFileText(libraryPath, ['library.json'])) as unknown;
+    libraryId = LibraryMetaSchema.parse(metaRaw).libraryId;
+  }
+
+  const todayDir = await resolveLibraryPath(libraryPath, ['backups', dateKey]);
+
+  try {
+    await fs.lstat(todayDir);
+    // Today's backup already exists
+    return false;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  const tmpDirName = `.tmp-${dateKey}-${crypto.randomUUID()}`;
+  const tmpDir = await resolveLibraryPath(libraryPath, ['backups', tmpDirName]);
   await fs.mkdir(tmpDir, { recursive: true });
 
   try {
     // Copy top-level library.json and settings.json
     for (const topFile of ['library.json', 'settings.json']) {
-      const src = path.join(libraryPath, topFile);
       try {
-        await fs.copyFile(src, path.join(tmpDir, topFile));
+        await copyLibraryFileToPath(libraryPath, [topFile], path.join(tmpDir, topFile));
       } catch {
-        // Ignore if missing
+        // Ignore missing files and skip symbolic links
       }
     }
 
     // Copy documents/*.json and songs/*.json
     for (const dirName of ['documents', 'songs']) {
-      const srcDir = path.join(libraryPath, dirName);
+      let srcDir: string;
+      try {
+        srcDir = await resolveLibraryPath(libraryPath, [dirName]);
+      } catch {
+        continue;
+      }
       const dstDir = path.join(tmpDir, dirName);
       let entries: string[];
       try {
@@ -1100,33 +1246,74 @@ export async function runDailyBackup(libraryPath: string, now = new Date()): Pro
         continue;
       }
       const jsonFiles = entries.filter((f) => f.endsWith('.json') && !f.startsWith('.tmp-'));
-      if (jsonFiles.length > 0) {
-        await fs.mkdir(dstDir, { recursive: true });
-        for (const f of jsonFiles) {
-          await fs.copyFile(path.join(srcDir, f), path.join(dstDir, f));
+      let createdDstDir = false;
+      for (const f of jsonFiles) {
+        if (!createdDstDir) {
+          await fs.mkdir(dstDir, { recursive: true });
+          createdDstDir = true;
+        }
+        try {
+          await copyLibraryFileToPath(libraryPath, [dirName, f], path.join(dstDir, f));
+        } catch (err) {
+          if (isLibraryPathError(err)) {
+            continue;
+          }
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT') {
+            continue;
+          }
+          throw err;
         }
       }
     }
 
     // Copy sessions/<deviceId>/*.jsonl
-    const sessionsSrc = path.join(libraryPath, 'sessions');
     try {
+      const sessionsSrc = await resolveLibraryPath(libraryPath, ['sessions']);
       const deviceDirs = await fs.readdir(sessionsSrc);
       for (const dev of deviceDirs) {
-        const devSrc = path.join(sessionsSrc, dev);
-        const stat = await fs.stat(devSrc).catch(() => null);
+        let devSrc: string;
+        try {
+          devSrc = await resolveLibraryPath(libraryPath, ['sessions', dev]);
+        } catch {
+          continue;
+        }
+        const stat = await fs.lstat(devSrc).catch(() => null);
         if (!stat || !stat.isDirectory()) continue;
         const files = (await fs.readdir(devSrc)).filter((f) => f.endsWith('.jsonl'));
         if (files.length === 0) continue;
         const devDst = path.join(tmpDir, 'sessions', dev);
-        await fs.mkdir(devDst, { recursive: true });
+        let createdDevDst = false;
         for (const f of files) {
-          await fs.copyFile(path.join(devSrc, f), path.join(devDst, f));
+          if (!createdDevDst) {
+            await fs.mkdir(devDst, { recursive: true });
+            createdDevDst = true;
+          }
+          try {
+            await copyLibraryFileToPath(libraryPath, ['sessions', dev, f], path.join(devDst, f));
+          } catch (err) {
+            if (isLibraryPathError(err)) {
+              continue;
+            }
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code === 'ENOENT') {
+              continue;
+            }
+            throw err;
+          }
         }
       }
     } catch {
-      // No sessions yet
+      // No sessions yet or sessions folder invalid
     }
+
+    const marker = BackupMarkerSchema.parse({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      libraryId,
+      backupDate: dateKey,
+      createdAt: now.toISOString(),
+    });
+    await writeJsonAtomic(path.join(tmpDir, BACKUP_MARKER_FILENAME), marker);
 
     await fs.rename(tmpDir, todayDir);
   } catch (err) {
@@ -1134,14 +1321,43 @@ export async function runDailyBackup(libraryPath: string, now = new Date()): Pro
     throw err;
   }
 
-  // Prune older daily backups beyond MAX_DAILY_BACKUPS
+  // Prune only real backup folders created by this library beyond MAX_DAILY_BACKUPS
   try {
     const entries = await fs.readdir(backupsRoot);
-    const dayDirs = entries.filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort();
-    if (dayDirs.length > MAX_DAILY_BACKUPS) {
-      const toRemove = dayDirs.slice(0, dayDirs.length - MAX_DAILY_BACKUPS);
+    const managedDayDirs: string[] = [];
+    for (const name of entries) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(name)) continue;
+      let entryPath: string;
+      try {
+        entryPath = await resolveLibraryPath(libraryPath, ['backups', name]);
+      } catch {
+        continue;
+      }
+      const stat = await fs.lstat(entryPath).catch(() => null);
+      if (!stat || !stat.isDirectory()) continue;
+
+      try {
+        const markerText = await readLibraryFileText(libraryPath, [
+          'backups',
+          name,
+          BACKUP_MARKER_FILENAME,
+        ]);
+        const markerJson = JSON.parse(markerText) as unknown;
+        const parsedMarker = BackupMarkerSchema.safeParse(markerJson);
+        if (parsedMarker.success && parsedMarker.data.libraryId === libraryId) {
+          managedDayDirs.push(name);
+        }
+      } catch {
+        // Leave unmarked or unreadable dated folders untouched
+      }
+    }
+
+    managedDayDirs.sort();
+    if (managedDayDirs.length > MAX_DAILY_BACKUPS) {
+      const toRemove = managedDayDirs.slice(0, managedDayDirs.length - MAX_DAILY_BACKUPS);
       for (const oldDir of toRemove) {
-        await fs.rm(path.join(backupsRoot, oldDir), { recursive: true, force: true }).catch(() => {});
+        const target = await resolveLibraryPath(libraryPath, ['backups', oldDir]);
+        await fs.rm(target, { recursive: true, force: true }).catch(() => {});
       }
     }
   } catch {
@@ -1215,10 +1431,30 @@ async function scanPracticeHistory(libraryPath: string): Promise<{
   damaged: DamagedFileReport[];
   newerVersion: number | null;
 }> {
-  const sessionsDir = path.join(libraryPath, 'sessions');
   const allValidRecords: PracticeRecord[] = [];
   const damaged: DamagedFileReport[] = [];
   let newerVersion: number | null = null;
+
+  let sessionsDir: string;
+  try {
+    sessionsDir = await resolveLibraryPath(libraryPath, ['sessions']);
+  } catch (err) {
+    damaged.push({
+      relativePath: 'sessions',
+      reason: isLibraryPathError(err)
+        ? 'Symbolic link is not allowed inside the library'
+        : err instanceof Error
+          ? err.message
+          : 'Invalid sessions folder',
+    });
+    return {
+      records: [],
+      songIds: new Set(),
+      lastPractisedBpmBySongId: {},
+      damaged,
+      newerVersion,
+    };
+  }
 
   let deviceDirs: string[];
   try {
@@ -1234,10 +1470,23 @@ async function scanPracticeHistory(libraryPath: string): Promise<{
   }
 
   for (const deviceDir of deviceDirs) {
-    const devicePath = path.join(sessionsDir, deviceDir);
+    let devicePath: string;
+    try {
+      devicePath = await resolveLibraryPath(libraryPath, ['sessions', deviceDir]);
+    } catch (err) {
+      damaged.push({
+        relativePath: toPosixRelativePath('sessions', deviceDir),
+        reason: isLibraryPathError(err)
+          ? 'Symbolic link is not allowed inside the library'
+          : err instanceof Error
+            ? err.message
+            : 'Invalid session folder',
+      });
+      continue;
+    }
     let stat;
     try {
-      stat = await fs.stat(devicePath);
+      stat = await fs.lstat(devicePath);
     } catch {
       continue;
     }
@@ -1245,15 +1494,18 @@ async function scanPracticeHistory(libraryPath: string): Promise<{
 
     const files = await fs.readdir(devicePath);
     for (const fileName of files.filter((f) => f.endsWith('.jsonl'))) {
-      const fullPath = path.join(devicePath, fileName);
       const relPath = toPosixRelativePath('sessions', deviceDir, fileName);
       let text: string;
       try {
-        text = await fs.readFile(fullPath, 'utf8');
+        text = await readLibraryFileText(libraryPath, ['sessions', deviceDir, fileName]);
       } catch (err) {
         damaged.push({
           relativePath: relPath,
-          reason: err instanceof Error ? err.message : 'Unreadable log file',
+          reason: isLibraryPathError(err)
+            ? 'Symbolic link is not allowed inside the library'
+            : err instanceof Error
+              ? err.message
+              : 'Unreadable log file',
         });
         continue;
       }

@@ -1,9 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
-import path from 'node:path';
 import { CURRENT_SCHEMA_VERSION, LOCK_STALE_THRESHOLD_MS } from '../../core/constants';
 import { detectNewerSchemaVersion, LockSchema, type LibraryLock } from '../../core/schemas';
 import { writeJsonAtomic } from './atomicWrite';
+import { readLibraryFileText, resolveLibraryPath } from './libraryPath';
 
 export const LOCK_FILENAME = 'lock.json';
 
@@ -19,10 +19,9 @@ export async function inspectLibraryLock(
   currentDeviceId: string,
   now: Date = new Date()
 ): Promise<LockInspection> {
-  const lockPath = path.join(libraryPath, LOCK_FILENAME);
   let rawText: string;
   try {
-    rawText = await fs.readFile(lockPath, 'utf8');
+    rawText = await readLibraryFileText(libraryPath, [LOCK_FILENAME]);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === 'ENOENT') {
@@ -78,7 +77,8 @@ export async function acquireLibraryLock(
     acquiredAt: iso,
     refreshedAt: iso,
   };
-  await writeJsonAtomic(path.join(libraryPath, LOCK_FILENAME), lock);
+  const lockPath = await resolveLibraryPath(libraryPath, [LOCK_FILENAME]);
+  await writeJsonAtomic(lockPath, lock);
   return lock;
 }
 
@@ -91,7 +91,8 @@ export async function refreshLibraryLock(
     ...currentLock,
     refreshedAt: now.toISOString(),
   };
-  await writeJsonAtomic(path.join(libraryPath, LOCK_FILENAME), updated);
+  const lockPath = await resolveLibraryPath(libraryPath, [LOCK_FILENAME]);
+  await writeJsonAtomic(lockPath, updated);
   return updated;
 }
 
@@ -99,14 +100,14 @@ export async function releaseLibraryLock(
   libraryPath: string,
   currentDeviceId: string
 ): Promise<void> {
-  const lockPath = path.join(libraryPath, LOCK_FILENAME);
   try {
-    const rawText = await fs.readFile(lockPath, 'utf8');
+    const rawText = await readLibraryFileText(libraryPath, [LOCK_FILENAME]);
     const parsed = LockSchema.safeParse(JSON.parse(rawText));
     if (parsed.success && parsed.data.deviceId !== currentDeviceId) {
       // Another device took over the lock; do not delete theirs
       return;
     }
+    const lockPath = await resolveLibraryPath(libraryPath, [LOCK_FILENAME]);
     await fs.unlink(lockPath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;

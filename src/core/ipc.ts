@@ -19,6 +19,7 @@ import {
   MutedBarsConfigSchema,
   PdfAttachmentSchema,
   PracticeActivitySchema,
+  SafeIdSchema,
   SectionSchema,
   SongKeySchema,
   SpeedTrainerConfigSchema,
@@ -62,7 +63,7 @@ export const CreateSongInputSchema = z.object({
   artist: z.string().trim().default(''),
   attachments: z.array(PdfAttachmentSchema).min(1),
   key: SongKeySchema.nullable().optional(),
-  tuningId: z.string().min(1).nullable().optional(),
+  tuningId: SafeIdSchema.nullable().optional(),
   capo: z.number().int().min(0).max(12).default(0),
   targetBpm: z.number().int().min(20).max(300).nullable().optional(),
   timeSignature: TimeSignatureSchema.nullable().optional(),
@@ -72,13 +73,13 @@ export const CreateSongInputSchema = z.object({
 export type CreateSongInput = z.infer<typeof CreateSongInputSchema>;
 
 export const UpdateSongInputSchema = CreateSongInputSchema.extend({
-  id: z.string().min(1),
+  id: SafeIdSchema,
   archived: z.boolean().optional(),
 });
 export type UpdateSongInput = z.infer<typeof UpdateSongInputSchema>;
 
 export const SaveCustomTuningInputSchema = z.object({
-  id: z.string().min(1).optional(),
+  id: SafeIdSchema.optional(),
   name: z.string().trim().min(1).max(60),
   notes: z.array(z.string().trim().min(1)).length(6),
   writtenShift: z.number().int().min(-12).max(12).default(0),
@@ -86,7 +87,7 @@ export const SaveCustomTuningInputSchema = z.object({
 export type SaveCustomTuningInput = z.infer<typeof SaveCustomTuningInputSchema>;
 
 export const SaveMetronomePresetInputSchema = z.object({
-  id: z.string().min(1).optional(),
+  id: SafeIdSchema.optional(),
   name: z.string().trim().min(1).max(80),
   bpm: z.number().int().min(20).max(300),
   timeSignature: TimeSignatureSchema,
@@ -113,8 +114,8 @@ export const TempoSegmentInputSchema = z.object({
 });
 
 export const SavePracticeRecordInputSchema = z.object({
-  id: z.string().min(1).optional(),
-  groupId: z.string().min(1).optional(),
+  id: SafeIdSchema.optional(),
+  groupId: SafeIdSchema.optional(),
   source: z.enum(['timer', 'manual']),
   activity: PracticeActivitySchema,
   startedAt: z.string().datetime(),
@@ -127,8 +128,8 @@ export const SavePracticeRecordInputSchema = z.object({
 export type SavePracticeRecordInput = z.infer<typeof SavePracticeRecordInputSchema>;
 
 export const UpdatePracticeRecordInputSchema = SavePracticeRecordInputSchema.extend({
-  id: z.string().min(1),
-  groupId: z.string().min(1),
+  id: SafeIdSchema,
+  groupId: SafeIdSchema,
 });
 export type UpdatePracticeRecordInput = z.infer<typeof UpdatePracticeRecordInputSchema>;
 

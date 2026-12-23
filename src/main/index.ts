@@ -10,7 +10,12 @@ import {
   UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
 } from '../core/ipc';
-import { RecoverySnapshotSchema, SongViewStateSchema, type PracticeRecord } from '../core/schemas';
+import {
+  RecoverySnapshotSchema,
+  SafeIdSchema,
+  SongViewStateSchema,
+  type PracticeRecord,
+} from '../core/schemas';
 import { LibraryStore } from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
 import { LocalPracticeStore } from './storage/localPracticeStore';
@@ -337,13 +342,13 @@ function registerIpcHandlers(): void {
   }
 
   ipcMain.handle('library:readDocumentPdfBytes', async (_event, rawDocId: unknown) => {
-    const docId = z.string().min(1).parse(rawDocId);
+    const docId = SafeIdSchema.parse(rawDocId);
     const store = await getLibraryStore();
     return store.readDocumentPdfBytes(docId);
   });
 
   ipcMain.handle('library:getDocumentPdfInfo', async (_event, rawDocId: unknown) => {
-    const docId = z.string().min(1).parse(rawDocId);
+    const docId = SafeIdSchema.parse(rawDocId);
     const store = await getLibraryStore();
     return store.getDocumentPdfInfo(docId);
   });
@@ -351,7 +356,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'library:readDocumentPdfRange',
     async (_event, rawDocId: unknown, rawStart: unknown, rawEnd: unknown) => {
-      const docId = z.string().min(1).parse(rawDocId);
+      const docId = SafeIdSchema.parse(rawDocId);
       const start = z.number().int().min(0).parse(rawStart);
       const end = z.number().int().min(0).parse(rawEnd);
       const store = await getLibraryStore();
@@ -360,13 +365,13 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('song:getViewState', async (_event, rawSongId: unknown) => {
-    const songId = z.string().min(1).parse(rawSongId);
+    const songId = SafeIdSchema.parse(rawSongId);
     const cfg = await getConfigStore().load();
     return cfg.songViewState[songId] ?? null;
   });
 
   ipcMain.handle('song:saveViewState', async (_event, rawSongId: unknown, rawState: unknown) => {
-    const songId = z.string().min(1).parse(rawSongId);
+    const songId = SafeIdSchema.parse(rawSongId);
     const viewState = SongViewStateSchema.parse(rawState);
     await getConfigStore().update((curr) => ({
       ...curr,
@@ -401,14 +406,14 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('song:setArchived', async (_event, rawSongId: unknown, rawArchived: unknown) => {
-    const songId = z.string().min(1).parse(rawSongId);
+    const songId = SafeIdSchema.parse(rawSongId);
     const archived = z.boolean().parse(rawArchived);
     const store = await getLibraryStore();
     return store.setSongArchived(songId, archived);
   });
 
   ipcMain.handle('song:delete', async (_event, rawSongId: unknown) => {
-    const songId = z.string().min(1).parse(rawSongId);
+    const songId = SafeIdSchema.parse(rawSongId);
     const store = await getLibraryStore();
     await store.deleteSong(songId);
   });
@@ -420,14 +425,14 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('metronome:renamePreset', async (_event, rawId: unknown, rawName: unknown) => {
-    const presetId = z.string().min(1).parse(rawId);
+    const presetId = SafeIdSchema.parse(rawId);
     const name = z.string().trim().min(1).max(80).parse(rawName);
     const store = await getLibraryStore();
     return store.renameMetronomePreset(presetId, name);
   });
 
   ipcMain.handle('metronome:deletePreset', async (_event, rawId: unknown) => {
-    const presetId = z.string().min(1).parse(rawId);
+    const presetId = SafeIdSchema.parse(rawId);
     const store = await getLibraryStore();
     return store.deleteMetronomePreset(presetId);
   });
@@ -439,7 +444,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('tuning:deleteCustom', async (_event, rawId: unknown) => {
-    const tuningId = z.string().min(1).parse(rawId);
+    const tuningId = SafeIdSchema.parse(rawId);
     const store = await getLibraryStore();
     return store.deleteCustomTuning(tuningId);
   });
@@ -486,7 +491,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('practice:deleteRecord', async (_event, rawRecordId: unknown) => {
-    const recordId = z.string().min(1).parse(rawRecordId);
+    const recordId = SafeIdSchema.parse(rawRecordId);
     const store = await getLibraryStore();
     const record = store.buildDeletedPracticeRecord(recordId);
     return saveOrQueuePracticeRecords([record]);
