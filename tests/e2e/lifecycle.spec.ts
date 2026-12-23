@@ -29,17 +29,26 @@ test('Window size survives closing the window, and a second launch reuses the ru
     }
     expect(app.windows()).toHaveLength(1);
 
+    // macOS shrinks windows that don't fit the screen (as on CI), so read back the real size
+    const resized = await app.evaluate(async ({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      win.setBounds({ x: 60, y: 60, width: 1111, height: 777 });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      const { width, height } = win.getNormalBounds();
+      return { width, height };
+    });
+    expect(resized.width).toBe(1111);
+
     const processExit = once(app.process(), 'exit');
     await app.evaluate(({ app: electronApp, BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
-      win.setBounds({ x: 60, y: 60, width: 1111, height: 777 });
       // Closing the last window quits on Windows; macOS needs an explicit quit
       setTimeout(() => (process.platform === 'darwin' ? electronApp.quit() : win.close()), 200);
     });
     await processExit;
 
     const config = JSON.parse(await fs.readFile(path.join(userData, 'config.json'), 'utf8'));
-    expect(config.windowBounds).toMatchObject({ width: 1111, height: 777, isMaximized: false });
+    expect(config.windowBounds).toMatchObject({ ...resized, isMaximized: false });
     expect((await fs.readdir(userData)).filter((name) => name.startsWith('.tmp-'))).toEqual([]);
   } finally {
     await app.close().catch(() => {});
