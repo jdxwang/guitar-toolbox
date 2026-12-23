@@ -96,13 +96,15 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     await expect(songList.getByText('Song Two')).toBeVisible();
     await expect(songList.getByText('Song Three')).toBeVisible();
 
-    // Select Song Two and verify placeholder detail shows metadata & section
+    // Select Song Two and verify Song Info drawer shows metadata & section
     await songList.getByText('Song Two').click();
-    const detail = pageA.getByTestId('song-detail');
-    await expect(detail.getByText('Pages 4–7 (4 pages)')).toBeVisible();
-    await expect(detail.getByText('E Natural Minor (Aeolian)')).toBeVisible();
-    await expect(detail.getByText('Half step down')).toBeVisible();
-    await expect(detail.getByText('Solo')).toBeVisible();
+    await expect(pageA.getByTestId('pdf-reader')).toBeVisible();
+    await pageA.getByRole('button', { name: 'Song Info' }).click();
+    const infoDrawer = pageA.getByTestId('song-info-drawer');
+    await expect(infoDrawer.getByText('pp. 4–7')).toBeVisible();
+    await expect(infoDrawer.getByText('E Natural Minor (Aeolian)')).toBeVisible();
+    await expect(infoDrawer.getByText('Half step down')).toBeVisible();
+    await expect(infoDrawer.getByRole('button', { name: /Solo/ })).toBeVisible();
 
     // Test L shortcut: does NOT hide sidebar while typing in search box
     const searchInput = pageA.getByLabel('Search songs');
@@ -113,7 +115,7 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     await searchInput.fill('');
 
     // Blur input and press L -> hides sidebar, press L again -> shows sidebar
-    await detail.click();
+    await pageA.getByTestId('page-indicator').click();
     await pageA.keyboard.press('l');
     await expect(pageA.getByLabel('Library')).not.toBeVisible();
     await pageA.keyboard.press('l');
@@ -121,6 +123,7 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
 
     // Archive Song Three and verify hidden until "Archived" checked
     await songList.getByText('Song Three').click();
+    await pageA.getByRole('button', { name: 'Song Info' }).click();
     await pageA.getByRole('button', { name: 'Archive', exact: true }).click();
     await expect(songList.getByText('Song Three')).not.toBeVisible();
     await pageA.getByLabel('Archived').check();
