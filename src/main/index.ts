@@ -1,6 +1,6 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, screen, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, screen, session } from 'electron';
+import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   CreateSongInputSchema,
@@ -25,6 +25,22 @@ import { LocalPracticeStore } from './storage/localPracticeStore';
 if (process.env.GUITAR_TOOLBOX_USER_DATA) {
   app.setPath('userData', process.env.GUITAR_TOOLBOX_USER_DATA);
 }
+
+// Register custom app:// scheme before app ready so renderer runs on a secure origin without file://
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+const APP_ORIGIN = 'app://bundle';
+const APP_ENTRY_URL = `${APP_ORIGIN}/index.html`;
 
 let mainWindow: BrowserWindow | null = null;
 let configStore: LocalConfigStore | null = null;
@@ -72,7 +88,79 @@ function getAllowedDevOrigin(): string | null {
 }
 
 function getEntryIndexUrl(): string {
-  return pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
+  return APP_ENTRY_URL;
+}
+
+function getMimeTypeForAsset(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.html':
+      return 'text/html; charset=utf-8';
+    case '.js':
+    case '.mjs':
+      return 'text/javascript; charset=utf-8';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    case '.wasm':
+      return 'application/wasm';
+    case '.json':
+    case '.map':
+      return 'application/json; charset=utf-8';
+    case '.svg':
+      return 'image/svg+xml';
+    case '.png':
+      return 'image/png';
+    case '.woff2':
+      return 'font/woff2';
+    case '.woff':
+      return 'font/woff';
+    case '.ttf':
+      return 'font/ttf';
+    case '.otf':
+      return 'font/otf';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+async function handleAppProtocolRequest(request: Request): Promise<Response> {
+  try {
+    const parsed = new URL(request.url);
+    if (parsed.protocol !== 'app:' || parsed.hostname !== 'bundle') {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const decodedPath = decodeURIComponent(parsed.pathname);
+    if (decodedPath.includes('\0')) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const trimmed = decodedPath.replace(/^\/+/, '') || 'index.html';
+    const candidate = path.resolve(RENDERER_DIST_DIR, trimmed);
+    const realDistRoot = await fs.realpath(RENDERER_DIST_DIR);
+    let realTarget: string;
+    try {
+      realTarget = await fs.realpath(candidate);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response('Forbidden', { status: 403 });
+    }
+    const rel = path.relative(realDistRoot, realTarget);
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+      return new Response('Forbidden', { status: 403 });
+    }
+    const bytes = await fs.readFile(realTarget);
+    return new Response(new Uint8Array(bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': getMimeTypeForAsset(realTarget),
+        'Cache-Control': 'no-store',
+      },
+    });
+  } catch {
+    return new Response('Bad Request', { status: 400 });
+  }
 }
 
 function isAllowedNavigationUrl(targetUrl: string): boolean {
@@ -91,20 +179,10 @@ function isAllowedNavigationUrl(targetUrl: string): boolean {
   return targetUrl === entryUrl || targetUrl.startsWith(`${entryUrl}#`) || targetUrl.startsWith(`${entryUrl}?`);
 }
 
-function isAllowedFileUrl(url: string): boolean {
+function isAllowedAppUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'file:') {
-      return false;
-    }
-    // Reject UNC or remote-host file URLs (e.g. file://server/share/...)
-    if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
-      return false;
-    }
-    const filePath = fileURLToPath(parsed);
-    const resolved = path.resolve(filePath);
-    const rel = path.relative(RENDERER_DIST_DIR, resolved);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    return parsed.protocol === 'app:' && parsed.hostname === 'bundle';
   } catch {
     return false;
   }
@@ -114,8 +192,8 @@ function isAllowedRequestUrl(url: string): boolean {
   if (url.startsWith('data:') || url.startsWith('blob:')) {
     return true;
   }
-  if (url.startsWith('file://')) {
-    return isAllowedFileUrl(url);
+  if (url.startsWith('app://')) {
+    return isAllowedAppUrl(url);
   }
   if (!app.isPackaged) {
     if (url.startsWith('devtools://')) {
@@ -235,6 +313,9 @@ async function createWindow(): Promise<void> {
     mainWindow?.webContents.send('window:fullScreenChanged', false);
   });
 
+  // Prevent WebRTC from bypassing the network block via non-proxied UDP
+  mainWindow.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+
   // Disallow remote navigation, webviews, and popups
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-attach-webview', (event) => {
@@ -252,8 +333,7 @@ async function createWindow(): Promise<void> {
   if (devServerUrl) {
     await mainWindow.loadURL(devServerUrl);
   } else {
-    const indexPath = path.join(__dirname, '../renderer/index.html');
-    await mainWindow.loadFile(indexPath);
+    await mainWindow.loadURL(APP_ENTRY_URL);
   }
 }
 
@@ -756,8 +836,20 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(async () => {
+  // Serve renderer assets exclusively from the custom app:// protocol
+  protocol.handle('app', handleAppProtocolRequest);
+
   // Disable built-in spellchecker so Chromium never downloads dictionaries
   session.defaultSession.setSpellCheckerEnabled(false);
+
+  // Route any non-app:// network traffic (including WebRTC TURN over TCP) to a dead proxy
+  if (!getAllowedDevOrigin()) {
+    await session.defaultSession.setProxy({
+      mode: 'fixed_servers',
+      proxyRules: 'http://127.0.0.1:9',
+      proxyBypassRules: '<-loopback>',
+    });
+  }
 
   // Deny all unneeded browser permission requests (camera, mic, geolocation, notifications, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {

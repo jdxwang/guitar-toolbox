@@ -75,6 +75,7 @@ import { computeFileSha256, getPdfPageCount } from './pdfMeta';
 const SUBDIRS = ['pdfs', 'documents', 'songs', 'sessions', 'backups'] as const;
 const SUBDIR_SET = new Set<string>(SUBDIRS);
 export const BACKUP_MARKER_FILENAME = '.guitar-toolbox-backup.json';
+export const MAX_PDF_RANGE_BYTES = 1024 * 1024;
 const IGNORED_EMPTY_DIR_ENTRIES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 export interface OpenOptions {
@@ -1024,17 +1025,27 @@ export class LibraryStore {
     await resolveLibraryPath(libraryPath, storedRelativePath);
     const safeStart = Math.max(0, Math.floor(start));
     const safeEnd = Math.max(safeStart, Math.floor(end));
-    const length = safeEnd - safeStart;
-    if (length === 0) {
+    const requestedLength = safeEnd - safeStart;
+    if (requestedLength === 0) {
       return new Uint8Array(0);
+    }
+    if (requestedLength > MAX_PDF_RANGE_BYTES) {
+      throw new Error(
+        `PDF range read exceeds maximum allowed size (${MAX_PDF_RANGE_BYTES} bytes).`
+      );
     }
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const handle = await this.getOrOpenPdfHandle(documentId, libraryPath, storedRelativePath);
-        const buffer = Buffer.allocUnsafe(length);
-        const { bytesRead } = await handle.read(buffer, 0, length, safeStart);
-        return new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead);
+        const stat = await handle.stat();
+        if (safeStart >= stat.size) {
+          return new Uint8Array(0);
+        }
+        const readLength = Math.min(requestedLength, stat.size - safeStart, MAX_PDF_RANGE_BYTES);
+        const target = new Uint8Array(readLength);
+        const { bytesRead } = await handle.read(target, 0, readLength, safeStart);
+        return bytesRead === readLength ? target : target.slice(0, bytesRead);
       } catch (err) {
         const stale = this.openPdfHandles.get(documentId);
         if (stale) {

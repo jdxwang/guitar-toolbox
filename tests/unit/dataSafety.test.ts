@@ -117,9 +117,10 @@ describe('Library and practice data durability', () => {
   });
 
   it('switches the first computer to read-only after a two-device lock takeover and never forces on reload', async () => {
-    const t0 = new Date('2026-12-23T10:00:00Z');
-    const t30s = new Date('2026-12-23T10:00:30Z');
-    const t45s = new Date('2026-12-23T10:00:45Z');
+    const nowMs = Date.now();
+    const t0 = new Date(nowMs - 45_000);
+    const t30s = new Date(nowMs - 15_000);
+    const t45s = new Date(nowMs);
 
     const deviceA = new LibraryStore('device-a');
     let notifiedReadOnly: string | null = null;

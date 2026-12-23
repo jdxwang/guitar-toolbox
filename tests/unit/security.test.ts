@@ -8,6 +8,7 @@ import {
   BACKUP_MARKER_FILENAME,
   findContainingGitRepo,
   LibraryStore,
+  MAX_PDF_RANGE_BYTES,
   runDailyBackup,
 } from '../../src/main/storage/libraryStore';
 import { getPdfPageCount } from '../../src/main/storage/pdfMeta';
@@ -488,5 +489,50 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     const corruptPdf = path.join(tmpRoot, 'corrupt.pdf');
     await fs.writeFile(corruptPdf, '%PDF-1.7\nnot-valid-pdf-objects\n', 'utf8');
     await expect(getPdfPageCount(corruptPdf)).rejects.toThrow(/Could not read PDF file/i);
+  });
+
+  it('caps PDF range reads to 1 MB and file size and returns exact-sized buffers with no pooled memory', async () => {
+    const libraryDir = path.join(tmpRoot, 'RangeLimitLib');
+    const pdfPath = path.join(tmpRoot, 'small.pdf');
+    await createMinimalPdf(pdfPath);
+    const fullBytes = await fs.readFile(pdfPath);
+
+    const store = new LibraryStore('sec-device');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    const imported = await store.importPdf(pdfPath);
+    if (imported.status !== 'imported') throw new Error('expected imported');
+
+    // Oversized range request (> 1 MB) must be rejected
+    await expect(
+      store.readDocumentPdfRange(imported.document.id, 0, MAX_PDF_RANGE_BYTES + 1)
+    ).rejects.toThrow(/exceeds maximum/i);
+
+    // Small read must return a fresh buffer whose underlying ArrayBuffer is exact-sized (no 8 KB pool)
+    const smallChunk = await store.readDocumentPdfRange(imported.document.id, 0, 8);
+    expect(smallChunk.byteLength).toBe(8);
+    expect(smallChunk.buffer.byteLength).toBe(8);
+    expect(Buffer.from(smallChunk).equals(fullBytes.subarray(0, 8))).toBe(true);
+
+    // Read extending past EOF is clamped to file size and exact-sized
+    const tailStart = Math.max(0, fullBytes.byteLength - 12);
+    const tailChunk = await store.readDocumentPdfRange(
+      imported.document.id,
+      tailStart,
+      fullBytes.byteLength + 500
+    );
+    expect(tailChunk.byteLength).toBe(fullBytes.byteLength - tailStart);
+    expect(tailChunk.buffer.byteLength).toBe(tailChunk.byteLength);
+    expect(Buffer.from(tailChunk).equals(fullBytes.subarray(tailStart))).toBe(true);
+
+    // Read starting at/past EOF returns empty buffer
+    const emptyChunk = await store.readDocumentPdfRange(
+      imported.document.id,
+      fullBytes.byteLength,
+      fullBytes.byteLength + 100
+    );
+    expect(emptyChunk.byteLength).toBe(0);
+    expect(emptyChunk.buffer.byteLength).toBe(0);
+
+    await store.close();
   });
 });

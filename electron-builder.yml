@@ -5,6 +5,12 @@ directories:
 files:
   - dist/**/*
   - package.json
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  grantFileProtocolExtraPrivileges: false
+  resetAdHocDarwinSignature: true
 mac:
   category: public.app-category.music
   identity: null

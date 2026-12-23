@@ -60,6 +60,7 @@ export function classifyPdfError(
 }
 
 const RANGE_RETRY_DELAYS_MS = [200, 500];
+const MAX_IPC_RANGE_BYTES = 1024 * 1024;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -81,24 +82,59 @@ class IpcPdfRangeTransport extends pdfjsLib.PDFDataRangeTransport {
   }
 
   override requestDataRange(begin: number, end: number): void {
-    void this.fetchWithRetry(begin, end);
+    void this.fetchRangeChunked(begin, end);
   }
 
-  private async fetchWithRetry(begin: number, end: number): Promise<void> {
+  private async fetchRangeChunked(begin: number, end: number): Promise<void> {
+    const totalLength = Math.max(0, end - begin);
+    if (totalLength <= MAX_IPC_RANGE_BYTES) {
+      const chunk = await this.fetchSliceWithRetry(begin, end);
+      if (chunk !== null && !this.closed) {
+        this.onDataRange(begin, chunk);
+      }
+      return;
+    }
+
+    const parts: Uint8Array[] = [];
+    let totalBytes = 0;
+    let cursor = begin;
+    while (cursor < end) {
+      if (this.closed) return;
+      const sliceEnd = Math.min(end, cursor + MAX_IPC_RANGE_BYTES);
+      const chunk = await this.fetchSliceWithRetry(cursor, sliceEnd);
+      if (chunk === null) return;
+      parts.push(chunk);
+      totalBytes += chunk.byteLength;
+      if (chunk.byteLength < sliceEnd - cursor) {
+        break;
+      }
+      cursor = sliceEnd;
+    }
+
+    if (this.closed) return;
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const part of parts) {
+      combined.set(part, offset);
+      offset += part.byteLength;
+    }
+    this.onDataRange(begin, combined);
+  }
+
+  private async fetchSliceWithRetry(begin: number, end: number): Promise<Uint8Array | null> {
     let lastError: unknown;
     const totalAttempts = RANGE_RETRY_DELAYS_MS.length + 1;
 
     for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
-      if (this.closed) return;
+      if (this.closed) return null;
       try {
         const chunk = await window.guitarToolbox.readDocumentPdfRange(
           this.documentId,
           begin,
           end
         );
-        if (this.closed) return;
-        this.onDataRange(begin, chunk);
-        return;
+        if (this.closed) return null;
+        return chunk;
       } catch (err) {
         lastError = err;
         const waitMs = RANGE_RETRY_DELAYS_MS[attempt];
@@ -112,6 +148,7 @@ class IpcPdfRangeTransport extends pdfjsLib.PDFDataRangeTransport {
       this.closed = true;
       this.onFatalError(lastError);
     }
+    return null;
   }
 }
 

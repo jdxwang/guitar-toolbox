@@ -1,5 +1,7 @@
 import { _electron as electron, expect, test } from '@playwright/test';
+import dgram from 'node:dgram';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -148,19 +150,22 @@ test('App security: Electron hardening, minimal preload, blocked navigation/popu
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     const initialUrl = page.url();
+    expect(initialUrl).toBe('app://bundle/index.html');
 
-    // 1. Verify Electron webPreferences and session hardening in main process
+    // 1. Verify Electron webPreferences, session, and WebRTC hardening in main process
     const prefs = await app.evaluate(({ BrowserWindow, session }): Record<string, unknown> | null => {
       const win = BrowserWindow.getAllWindows()[0];
       if (!win) return null;
       const wc = win.webContents as unknown as {
         getLastWebPreferences?: () => Record<string, unknown>;
+        getWebRTCIPHandlingPolicy?: () => string;
       };
       const raw = wc.getLastWebPreferences ? wc.getLastWebPreferences() : null;
       return raw
         ? {
             ...raw,
             spellCheckerEnabled: session.defaultSession.isSpellCheckerEnabled(),
+            webRTCIPHandlingPolicy: wc.getWebRTCIPHandlingPolicy?.(),
           }
         : null;
     });
@@ -172,6 +177,54 @@ test('App security: Electron hardening, minimal preload, blocked navigation/popu
     expect(prefs?.allowRunningInsecureContent).toBe(false);
     expect(prefs?.webviewTag).toBe(false);
     expect(prefs?.spellCheckerEnabled).toBe(false);
+    expect(prefs?.webRTCIPHandlingPolicy).toBe('disable_non_proxied_udp');
+
+    // 1b. Verify WebRTC sends zero UDP packets to a local STUN server and makes zero TCP connections to a local TURN server
+    const udpServer = dgram.createSocket('udp4');
+    let udpPacketsReceived = 0;
+    udpServer.on('message', () => {
+      udpPacketsReceived += 1;
+    });
+    await new Promise<void>((resolve) => udpServer.bind(0, '127.0.0.1', () => resolve()));
+    const stunPort = udpServer.address().port;
+
+    const tcpServer = net.createServer();
+    let tcpConnectionsReceived = 0;
+    tcpServer.on('connection', (socket) => {
+      tcpConnectionsReceived += 1;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => tcpServer.listen(0, '127.0.0.1', () => resolve()));
+    const turnAddress = tcpServer.address();
+    const turnPort = typeof turnAddress === 'object' && turnAddress ? turnAddress.port : 0;
+
+    try {
+      await page.evaluate(
+        async ({ sPort, tPort }) => {
+          const pc = new RTCPeerConnection({
+            iceServers: [
+              { urls: `stun:127.0.0.1:${sPort}` },
+              {
+                urls: `turn:127.0.0.1:${tPort}?transport=tcp`,
+                username: 'probe',
+                credential: 'probe',
+              },
+            ],
+          });
+          pc.createDataChannel('probe');
+          const offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          await new Promise((r) => setTimeout(r, 400));
+          pc.close();
+        },
+        { sPort: stunPort, tPort: turnPort }
+      );
+      expect(udpPacketsReceived).toBe(0);
+      expect(tcpConnectionsReceived).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => udpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+    }
 
     // 2. Verify renderer isolation and minimal preload (no Node globals, no test-only importPdfFromPath)
     const rendererGlobals = await page.evaluate(() => ({
