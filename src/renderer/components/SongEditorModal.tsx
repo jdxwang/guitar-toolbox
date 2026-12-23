@@ -1,0 +1,583 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BUILT_IN_TUNINGS,
+  SCALES,
+  TIME_SIGNATURE_UNITS,
+  TONICS,
+  type TimeSignatureUnit,
+} from '../../core/constants';
+import type { CreateSongInput, UpdateSongInput } from '../../core/ipc';
+import type { DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
+import { PdfThumbnailPicker } from './PdfThumbnailPicker';
+
+interface SongEditorModalProps {
+  mode: 'create' | 'edit';
+  documents: DocumentRecord[];
+  initialDocumentId?: string;
+  initialSong?: SongRecord;
+  onClose: () => void;
+  onSaveCreate: (input: CreateSongInput, addAnother: boolean) => Promise<void>;
+  onSaveEdit: (input: UpdateSongInput) => Promise<void>;
+}
+
+interface EditableSection {
+  id: string;
+  name: string;
+  page: string;
+  targetBpm: string;
+}
+
+function makeUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `sec-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+export const SongEditorModal: React.FC<SongEditorModalProps> = ({
+  mode,
+  documents,
+  initialDocumentId,
+  initialSong,
+  onClose,
+  onSaveCreate,
+  onSaveEdit,
+}) => {
+  const defaultDocId =
+    initialSong?.attachments[0]?.documentId ?? initialDocumentId ?? documents[0]?.id ?? '';
+  const initialDoc = documents.find((d) => d.id === defaultDocId);
+
+  const [documentId, setDocumentId] = useState<string>(defaultDocId);
+  const [startPage, setStartPage] = useState<number>(
+    initialSong?.attachments[0]?.startPage ?? 1
+  );
+  const [endPage, setEndPage] = useState<number>(
+    initialSong?.attachments[0]?.endPage ?? initialDoc?.pageCount ?? 1
+  );
+  const [title, setTitle] = useState<string>(initialSong?.title ?? '');
+  const [artist, setArtist] = useState<string>(initialSong?.artist ?? '');
+  const [tonic, setTonic] = useState<string>(initialSong?.key?.tonic ?? '');
+  const [scaleId, setScaleId] = useState<string>(initialSong?.key?.scaleId ?? 'major');
+  const [tuningId, setTuningId] = useState<string>(initialSong?.tuningId ?? '');
+  const [capo, setCapo] = useState<number>(initialSong?.capo ?? 0);
+  const [targetBpm, setTargetBpm] = useState<string>(
+    initialSong?.targetBpm != null ? String(initialSong.targetBpm) : ''
+  );
+  const [tsBeats, setTsBeats] = useState<string>(
+    initialSong?.timeSignature ? String(initialSong.timeSignature.beats) : ''
+  );
+  const [tsUnit, setTsUnit] = useState<TimeSignatureUnit>(
+    initialSong?.timeSignature?.unit ?? 4
+  );
+  const [sections, setSections] = useState<EditableSection[]>(
+    (initialSong?.sections ?? []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      page: s.page != null ? String(s.page) : '',
+      targetBpm: s.targetBpm != null ? String(s.targetBpm) : '',
+    }))
+  );
+  const [notes, setNotes] = useState<string>(initialSong?.notes ?? '');
+  const [showThumbnails, setShowThumbnails] = useState<boolean>(
+    (initialDoc?.pageCount ?? 1) > 1
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
+
+  const selectedDoc = useMemo(
+    () => documents.find((d) => d.id === documentId) ?? null,
+    [documents, documentId]
+  );
+
+  const handleDocumentChange = (nextDocId: string) => {
+    setDocumentId(nextDocId);
+    const nextDoc = documents.find((d) => d.id === nextDocId);
+    if (nextDoc) {
+      setStartPage(1);
+      setEndPage(nextDoc.pageCount);
+      setShowThumbnails(nextDoc.pageCount > 1);
+    }
+  };
+
+  const handleAddSection = () => {
+    setSections((prev) => [
+      ...prev,
+      { id: makeUuid(), name: '', page: '', targetBpm: '' },
+    ]);
+  };
+
+  const handleUpdateSection = (
+    id: string,
+    field: keyof Omit<EditableSection, 'id'>,
+    value: string
+  ) => {
+    setSections((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, [field]: value } : s))
+    );
+  };
+
+  const handleRemoveSection = (id: string) => {
+    setSections((prev) => prev.filter((s) => s.id !== id));
+  };
+
+  const buildPayload = (): CreateSongInput | null => {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) {
+      setError('Title is required.');
+      return null;
+    }
+    if (!selectedDoc) {
+      setError('Please select a PDF document.');
+      return null;
+    }
+    if (
+      !Number.isInteger(startPage) ||
+      !Number.isInteger(endPage) ||
+      startPage < 1 ||
+      endPage > selectedDoc.pageCount ||
+      endPage < startPage
+    ) {
+      setError(
+        `Page range must be between 1 and ${selectedDoc.pageCount}, with start page ≤ end page.`
+      );
+      return null;
+    }
+
+    let parsedTargetBpm: number | null = null;
+    if (targetBpm.trim() !== '') {
+      const n = Number(targetBpm);
+      if (!Number.isInteger(n) || n < 20 || n > 300) {
+        setError('Target BPM must be a whole number between 20 and 300.');
+        return null;
+      }
+      parsedTargetBpm = n;
+    }
+
+    let parsedTs: { beats: number; unit: TimeSignatureUnit } | null = null;
+    if (tsBeats.trim() !== '') {
+      const beats = Number(tsBeats);
+      if (!Number.isInteger(beats) || beats < 1 || beats > 16) {
+        setError('Time signature beats must be a whole number between 1 and 16.');
+        return null;
+      }
+      parsedTs = { beats, unit: tsUnit };
+    }
+
+    const parsedSections: SongSection[] = [];
+    for (const sec of sections) {
+      const secName = sec.name.trim();
+      if (!secName) {
+        setError('Every section must have a name (or remove blank sections).');
+        return null;
+      }
+      let secPage: number | null = null;
+      if (sec.page.trim() !== '') {
+        const p = Number(sec.page);
+        if (!Number.isInteger(p) || p < startPage || p > endPage) {
+          setError(
+            `Section "${secName}" page must be between ${startPage} and ${endPage}.`
+          );
+          return null;
+        }
+        secPage = p;
+      }
+      let secBpm: number | null = null;
+      if (sec.targetBpm.trim() !== '') {
+        const b = Number(sec.targetBpm);
+        if (!Number.isInteger(b) || b < 20 || b > 300) {
+          setError(`Section "${secName}" target BPM must be between 20 and 300.`);
+          return null;
+        }
+        secBpm = b;
+      }
+      parsedSections.push({
+        id: sec.id,
+        name: secName,
+        page: secPage,
+        targetBpm: secBpm,
+      });
+    }
+
+    const attachmentId = initialSong?.attachments[0]?.id ?? makeUuid();
+
+    return {
+      title: trimmedTitle,
+      artist: artist.trim(),
+      attachments: [
+        {
+          id: attachmentId,
+          type: 'pdf',
+          documentId: selectedDoc.id,
+          startPage,
+          endPage,
+        },
+      ],
+      key: tonic ? { tonic, scaleId } : null,
+      tuningId: tuningId || null,
+      capo,
+      targetBpm: parsedTargetBpm,
+      timeSignature: parsedTs,
+      sections: parsedSections,
+      notes,
+    };
+  };
+
+  const handleSubmit = async (addAnother: boolean) => {
+    setError(null);
+    const payload = buildPayload();
+    if (!payload) return;
+
+    setSaving(true);
+    try {
+      if (mode === 'create') {
+        await onSaveCreate(payload, addAnother);
+        if (addAnother && selectedDoc) {
+          const nextStart = Math.min(endPage + 1, selectedDoc.pageCount);
+          setTitle('');
+          setArtist('');
+          setStartPage(nextStart);
+          setEndPage(selectedDoc.pageCount);
+          setTonic('');
+          setTuningId('');
+          setCapo(0);
+          setTargetBpm('');
+          setTsBeats('');
+          setSections([]);
+          setNotes('');
+        }
+      } else if (initialSong) {
+        await onSaveEdit({
+          ...payload,
+          id: initialSong.id,
+          archived: initialSong.archived,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save song.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={mode === 'create' ? 'Add Song' : 'Edit Song'}>
+      <div className="modal">
+        <div className="modal-header">
+          <h2>{mode === 'create' ? 'Add Song' : 'Edit Song'}</h2>
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            Close
+          </button>
+        </div>
+
+        <div className="modal-body">
+          {error && (
+            <div className="banner" role="alert">
+              {error}
+            </div>
+          )}
+
+          <div className="form-row">
+            <div className="form-field">
+              <label htmlFor="song-title">Title *</label>
+              <input
+                id="song-title"
+                className="input"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Little Wing"
+                autoFocus
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-artist">Artist</label>
+              <input
+                id="song-artist"
+                className="input"
+                type="text"
+                value={artist}
+                onChange={(e) => setArtist(e.target.value)}
+                placeholder="e.g. Jimi Hendrix"
+              />
+            </div>
+          </div>
+
+          <div className="form-row">
+            <div className="form-field" style={{ gridColumn: 'span 2' }}>
+              <label htmlFor="song-document">PDF Document *</label>
+              <select
+                id="song-document"
+                className="select"
+                value={documentId}
+                onChange={(e) => handleDocumentChange(e.target.value)}
+              >
+                {documents.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.originalFileName} ({doc.pageCount}{' '}
+                    {doc.pageCount === 1 ? 'page' : 'pages'})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-start-page">Start Page *</label>
+              <input
+                id="song-start-page"
+                className="input"
+                type="number"
+                min={1}
+                max={selectedDoc?.pageCount ?? 1}
+                value={startPage}
+                onChange={(e) => setStartPage(Number(e.target.value))}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-end-page">End Page *</label>
+              <input
+                id="song-end-page"
+                className="input"
+                type="number"
+                min={1}
+                max={selectedDoc?.pageCount ?? 1}
+                value={endPage}
+                onChange={(e) => setEndPage(Number(e.target.value))}
+              />
+            </div>
+          </div>
+
+          {selectedDoc && (
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  Selected range: pages {startPage}–{endPage} (
+                  {Math.max(0, endPage - startPage + 1)}{' '}
+                  {endPage - startPage + 1 === 1 ? 'page' : 'pages'})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowThumbnails((v) => !v)}
+                >
+                  {showThumbnails ? 'Hide Thumbnails' : 'Pick Pages from Thumbnails'}
+                </button>
+              </div>
+              {showThumbnails && (
+                <PdfThumbnailPicker
+                  key={selectedDoc.id}
+                  documentId={selectedDoc.id}
+                  pageCount={selectedDoc.pageCount}
+                  startPage={startPage}
+                  endPage={endPage}
+                  onSelectRange={(s, e) => {
+                    setStartPage(s);
+                    setEndPage(e);
+                  }}
+                />
+              )}
+            </div>
+          )}
+
+          <div className="form-row">
+            <div className="form-field">
+              <label htmlFor="song-tonic">Key Tonic</label>
+              <select
+                id="song-tonic"
+                className="select"
+                value={tonic}
+                onChange={(e) => setTonic(e.target.value)}
+              >
+                <option value="">Not set</option>
+                {TONICS.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-scale">Scale</label>
+              <select
+                id="song-scale"
+                className="select"
+                value={scaleId}
+                disabled={!tonic}
+                onChange={(e) => setScaleId(e.target.value)}
+              >
+                {SCALES.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-tuning">Tuning</label>
+              <select
+                id="song-tuning"
+                className="select"
+                value={tuningId}
+                onChange={(e) => setTuningId(e.target.value)}
+              >
+                <option value="">Not set</option>
+                {BUILT_IN_TUNINGS.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name} ({t.notes})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-capo">Capo</label>
+              <input
+                id="song-capo"
+                className="input"
+                type="number"
+                min={0}
+                max={12}
+                value={capo}
+                onChange={(e) => setCapo(Math.max(0, Math.min(12, Number(e.target.value) || 0)))}
+              />
+            </div>
+          </div>
+
+          <div className="form-row">
+            <div className="form-field">
+              <label htmlFor="song-target-bpm">Target BPM</label>
+              <input
+                id="song-target-bpm"
+                className="input"
+                type="number"
+                min={20}
+                max={300}
+                value={targetBpm}
+                onChange={(e) => setTargetBpm(e.target.value)}
+                placeholder="e.g. 120"
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-ts-beats">Time Signature Beats</label>
+              <input
+                id="song-ts-beats"
+                className="input"
+                type="number"
+                min={1}
+                max={16}
+                value={tsBeats}
+                onChange={(e) => setTsBeats(e.target.value)}
+                placeholder="e.g. 4"
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="song-ts-unit">Beat Unit</label>
+              <select
+                id="song-ts-unit"
+                className="select"
+                value={tsUnit}
+                disabled={tsBeats.trim() === ''}
+                onChange={(e) => setTsUnit(Number(e.target.value) as TimeSignatureUnit)}
+              >
+                {TIME_SIGNATURE_UNITS.map((u) => (
+                  <option key={u} value={u}>
+                    /{u}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="form-field">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <label>Sections</label>
+              <button type="button" className="btn btn-sm" onClick={handleAddSection}>
+                + Add Section
+              </button>
+            </div>
+            {sections.length === 0 ? (
+              <div className="muted" style={{ fontSize: 12 }}>
+                No sections yet. Add sections (e.g. Intro, Solo) with optional page and target BPM.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {sections.map((sec, idx) => (
+                  <div key={sec.id} className="section-editor-row">
+                    <input
+                      className="input"
+                      type="text"
+                      aria-label={`Section ${idx + 1} name`}
+                      placeholder="Section name (e.g. Solo)"
+                      value={sec.name}
+                      onChange={(e) => handleUpdateSection(sec.id, 'name', e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      type="number"
+                      aria-label={`Section ${idx + 1} page`}
+                      placeholder={`Page ${startPage}-${endPage}`}
+                      min={startPage}
+                      max={endPage}
+                      value={sec.page}
+                      onChange={(e) => handleUpdateSection(sec.id, 'page', e.target.value)}
+                    />
+                    <input
+                      className="input"
+                      type="number"
+                      aria-label={`Section ${idx + 1} target BPM`}
+                      placeholder="Target BPM"
+                      min={20}
+                      max={300}
+                      value={sec.targetBpm}
+                      onChange={(e) => handleUpdateSection(sec.id, 'targetBpm', e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() => handleRemoveSection(sec.id)}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="song-notes">Notes</label>
+            <textarea
+              id="song-notes"
+              className="textarea"
+              rows={3}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Practice reminders, tone settings, etc."
+            />
+          </div>
+        </div>
+
+        <div className="modal-footer">
+          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          {mode === 'create' && selectedDoc && selectedDoc.pageCount > 1 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => void handleSubmit(true)}
+            >
+              Save &amp; Add Another
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving}
+            onClick={() => void handleSubmit(false)}
+          >
+            {saving ? 'Saving…' : 'Save Song'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

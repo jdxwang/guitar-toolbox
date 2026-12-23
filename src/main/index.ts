@@ -1,0 +1,285 @@
+import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import path from 'node:path';
+import { z } from 'zod';
+import { CreateSongInputSchema, UpdateSongInputSchema } from '../core/ipc';
+import { LibraryStore } from './storage/libraryStore';
+import { LocalConfigStore } from './storage/localConfig';
+
+// Allow tests to isolate userData cleanly without touching real app data
+if (process.env.GUITAR_TOOLBOX_USER_DATA) {
+  app.setPath('userData', process.env.GUITAR_TOOLBOX_USER_DATA);
+}
+
+let mainWindow: BrowserWindow | null = null;
+let configStore: LocalConfigStore | null = null;
+let libraryStore: LibraryStore | null = null;
+let isCleaningUp = false;
+
+function getConfigStore(): LocalConfigStore {
+  if (!configStore) {
+    configStore = new LocalConfigStore(app.getPath('userData'));
+  }
+  return configStore;
+}
+
+async function getLibraryStore(): Promise<LibraryStore> {
+  if (!libraryStore) {
+    const config = await getConfigStore().load();
+    libraryStore = new LibraryStore(config.deviceId);
+  }
+  return libraryStore;
+}
+
+async function createWindow(): Promise<void> {
+  const cfg = await getConfigStore().load();
+  const bounds = cfg.windowBounds;
+
+  mainWindow = new BrowserWindow({
+    title: 'guitar-toolbox',
+    width: bounds?.width ?? 1280,
+    height: bounds?.height ?? 800,
+    x: bounds?.x,
+    y: bounds?.y,
+    minWidth: 1024,
+    minHeight: 680,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+    },
+  });
+
+  if (bounds?.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+
+  // Persist window bounds on close
+  mainWindow.on('close', () => {
+    if (!mainWindow) return;
+    const isMaximized = mainWindow.isMaximized();
+    const normalBounds = mainWindow.getNormalBounds();
+    void getConfigStore()
+      .update((current) => ({
+        ...current,
+        windowBounds: {
+          width: Math.max(800, Math.round(normalBounds.width)),
+          height: Math.max(600, Math.round(normalBounds.height)),
+          x: Math.round(normalBounds.x),
+          y: Math.round(normalBounds.y),
+          isMaximized,
+        },
+      }))
+      .catch(() => {});
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  // Disallow remote navigation and popups
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const allowedDev = process.env.VITE_DEV_SERVER_URL;
+    if (allowedDev && targetUrl.startsWith(allowedDev)) {
+      return;
+    }
+    if (targetUrl.startsWith('file://')) {
+      return;
+    }
+    event.preventDefault();
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    await mainWindow.loadURL(devServerUrl);
+  } else {
+    const indexPath = path.join(__dirname, '../renderer/index.html');
+    await mainWindow.loadFile(indexPath);
+  }
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('app:getConfig', async () => {
+    const cfg = await getConfigStore().load();
+    return {
+      deviceId: cfg.deviceId,
+      libraryPath: cfg.libraryPath,
+      theme: cfg.theme,
+    };
+  });
+
+  ipcMain.handle('app:setTheme', async (_event, rawTheme: unknown) => {
+    const theme = z.enum(['light', 'dark']).parse(rawTheme);
+    const updated = await getConfigStore().update((curr) => ({ ...curr, theme }));
+    return {
+      deviceId: updated.deviceId,
+      libraryPath: updated.libraryPath,
+      theme: updated.theme,
+    };
+  });
+
+  ipcMain.handle('library:chooseFolder', async () => {
+    const win = mainWindow ?? undefined;
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: 'Choose or Create Guitar Library Folder',
+          properties: ['openDirectory', 'createDirectory'],
+        })
+      : await dialog.showOpenDialog({
+          title: 'Choose or Create Guitar Library Folder',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    return result.filePaths[0] ?? null;
+  });
+
+  ipcMain.handle(
+    'library:open',
+    async (_event, rawPath: unknown, rawOptions?: unknown) => {
+      const libraryPath = z.string().min(1).parse(rawPath);
+      const options = z
+        .object({ force: z.boolean().optional() })
+        .optional()
+        .parse(rawOptions);
+      const store = await getLibraryStore();
+      const result = await store.open(libraryPath, { force: options?.force });
+      if (result.status === 'opened') {
+        await getConfigStore().update((curr) => ({
+          ...curr,
+          libraryPath: result.state.libraryPath,
+        }));
+      }
+      return result;
+    }
+  );
+
+  ipcMain.handle('library:reload', async () => {
+    const store = await getLibraryStore();
+    return store.reload();
+  });
+
+  ipcMain.handle('library:close', async () => {
+    const store = await getLibraryStore();
+    await store.close();
+  });
+
+  ipcMain.handle('library:pickAndImportPdf', async () => {
+    const win = mainWindow ?? undefined;
+    const dialogResult = win
+      ? await dialog.showOpenDialog(win, {
+          title: 'Import PDF',
+          properties: ['openFile'],
+          filters: [{ name: 'PDF Files', extensions: ['pdf'] }],
+        })
+      : await dialog.showOpenDialog({
+          title: 'Import PDF',
+          properties: ['openFile'],
+          filters: [{ name: 'PDF Files', extensions: ['pdf'] }],
+        });
+
+    if (dialogResult.canceled || dialogResult.filePaths.length === 0) {
+      return { status: 'cancelled' as const };
+    }
+    const filePath = dialogResult.filePaths[0];
+    if (!filePath) {
+      return { status: 'cancelled' as const };
+    }
+    const store = await getLibraryStore();
+    return store.importPdf(filePath);
+  });
+
+  ipcMain.handle('library:importPdfFromPath', async (_event, rawFilePath: unknown) => {
+    const filePath = z.string().min(1).parse(rawFilePath);
+    const store = await getLibraryStore();
+    return store.importPdf(filePath);
+  });
+
+  ipcMain.handle('library:readDocumentPdfBytes', async (_event, rawDocId: unknown) => {
+    const docId = z.string().min(1).parse(rawDocId);
+    const store = await getLibraryStore();
+    return store.readDocumentPdfBytes(docId);
+  });
+
+  ipcMain.handle('song:create', async (_event, rawInput: unknown) => {
+    const input = CreateSongInputSchema.parse(rawInput);
+    const store = await getLibraryStore();
+    return store.createSong(input);
+  });
+
+  ipcMain.handle('song:update', async (_event, rawInput: unknown) => {
+    const input = UpdateSongInputSchema.parse(rawInput);
+    const store = await getLibraryStore();
+    return store.updateSong(input);
+  });
+
+  ipcMain.handle('song:setArchived', async (_event, rawSongId: unknown, rawArchived: unknown) => {
+    const songId = z.string().min(1).parse(rawSongId);
+    const archived = z.boolean().parse(rawArchived);
+    const store = await getLibraryStore();
+    return store.setSongArchived(songId, archived);
+  });
+
+  ipcMain.handle('song:delete', async (_event, rawSongId: unknown) => {
+    const songId = z.string().min(1).parse(rawSongId);
+    const store = await getLibraryStore();
+    await store.deleteSong(songId);
+  });
+}
+
+app.whenReady().then(async () => {
+  // Block any remote network requests from the renderer
+  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+    const url = details.url;
+    const allowedDev = process.env.VITE_DEV_SERVER_URL;
+    if (
+      url.startsWith('file://') ||
+      url.startsWith('data:') ||
+      url.startsWith('blob:') ||
+      url.startsWith('devtools://') ||
+      (allowedDev && url.startsWith(allowedDev))
+    ) {
+      callback({ cancel: false });
+      return;
+    }
+    callback({ cancel: true });
+  });
+
+  registerIpcHandlers();
+  await createWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createWindow();
+    }
+  });
+});
+
+app.on('before-quit', (event) => {
+  if (isCleaningUp || !libraryStore) {
+    return;
+  }
+  event.preventDefault();
+  isCleaningUp = true;
+  libraryStore
+    .close()
+    .catch(() => {})
+    .finally(() => {
+      app.quit();
+    });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
