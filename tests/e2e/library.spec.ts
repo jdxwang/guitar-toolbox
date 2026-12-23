@@ -301,3 +301,237 @@ test('Add song button: empty library, menu items, shortcuts while open, read-onl
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Song menu: actions on songs that are not open, right-click, keyboard, deleting during practice', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-e2e-menu-'));
+  const pdfPath = path.join(tmpRoot, 'Book.pdf');
+  await createSamplePdf(pdfPath, 4, 'Book');
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByLabel('Or enter a library folder path').fill(path.join(tmpRoot, 'Library'));
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    // Enough songs to scroll the list; "Alpha" has practice history
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      const fillers = Array.from({ length: 20 }, (_, i) => `Filler ${String(i).padStart(2, '0')}`);
+      for (const title of ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', ...fillers, 'Zeta']) {
+        const song = await api.createSong({
+          title,
+          artist: 'Tester',
+          attachments: [
+            {
+              id: 'att-1',
+              type: 'pdf',
+              documentId: imported.document.id,
+              startPage: 1,
+              endPage: 4,
+            },
+          ],
+          capo: 0,
+          targetBpm: title === 'Gamma' ? 90 : 140,
+          timeSignature: { beats: 4, unit: 4 },
+          sections: [],
+          notes: '',
+        });
+        if (title === 'Alpha') {
+          await api.savePracticeRecords([
+            {
+              source: 'manual',
+              activity: { type: 'song', songId: song.id, sectionId: null },
+              startedAt: '2026-01-05T10:00:00.000Z',
+              localDate: '2026-01-05',
+              activeSeconds: 60,
+              tempoSegments: [],
+              bestTempos: { perfect: null, clean: null, sloppy: null },
+              comment: '',
+            },
+          ]);
+        }
+      }
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+
+    const songList = page.getByTestId('song-list');
+    const row = (title: string) => songList.locator('.song-row').filter({ hasText: title });
+    const actions = (title: string) => row(title).getByRole('button', { name: 'Song actions' });
+    const item = (title: string, name: string) =>
+      row(title).getByRole('button', { name, exact: true });
+    const selected = songList.locator('.song-row.selected');
+    const tempo = page.getByTestId('metronome-bpm-input');
+    const timerToggle = page.getByTestId('timer-toggle');
+    const deleteDialog = page.getByRole('dialog', { name: 'Delete Song' });
+    const blockedMessage = page.getByText(
+      'Stop the timer and save or discard this session before deleting this song.'
+    );
+
+    // Opening the menu, either way, doesn't select the song
+    await expect(actions('Beta')).toHaveAccessibleDescription('Beta');
+    await actions('Beta').click();
+    await expect(item('Beta', 'Edit')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(item('Beta', 'Edit')).not.toBeVisible();
+
+    // Right-click: a real press and release, and the menu stays open afterwards
+    await row('Beta').getByText('Beta').click({ button: 'right' });
+    await expect(item('Beta', 'Edit')).toBeVisible();
+    await page.waitForTimeout(200);
+    await expect(item('Beta', 'Edit')).toBeVisible();
+
+    // It opens at the pointer, also when already open elsewhere on the row, but ⋯ still opens it next to the button
+    const menuBox = async (title: string) =>
+      (await row(title).locator('.action-menu').boundingBox())!;
+    const betaBox = (await row('Beta').boundingBox())!;
+    await row('Beta').click({ button: 'right', position: { x: 10, y: 8 } });
+    await expect
+      .poll(async () => Math.abs((await menuBox('Beta')).x - betaBox.x - 10))
+      .toBeLessThan(2);
+    expect(Math.abs((await menuBox('Beta')).y - betaBox.y - 8)).toBeLessThan(2);
+    await page.keyboard.press('Escape');
+    await actions('Beta').click();
+    const buttonBox = (await actions('Beta').boundingBox())!;
+    expect(Math.abs((await menuBox('Beta')).x - buttonBox.x)).toBeLessThan(2);
+    expect((await menuBox('Beta')).y).toBeGreaterThanOrEqual(buttonBox.y + buttonBox.height);
+    await page.keyboard.press('Escape');
+
+    // The highlight covers the whole row, including ⋯
+    await row('Beta').hover();
+    await expect(row('Beta')).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+
+    // Right-clicking another row moves the menu there
+    await row('Delta').getByText('Delta').click({ button: 'right' });
+    await expect(item('Delta', 'Edit')).toBeVisible();
+    await expect(item('Beta', 'Edit')).not.toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(item('Delta', 'Edit')).not.toBeVisible();
+
+    // Macs send the event while the button is still down: wait for the release, then stay open
+    const heading = (await page.getByRole('complementary').getByRole('heading').boundingBox())!;
+    await page.mouse.move(heading.x + 5, heading.y + 5);
+    await page.mouse.down();
+    await row('Beta').dispatchEvent('contextmenu', { button: 2, buttons: 2 });
+    await expect(item('Beta', 'Edit')).not.toBeVisible();
+    await page.mouse.up();
+    await expect(item('Beta', 'Edit')).toBeVisible();
+    await page.waitForTimeout(200);
+    await expect(item('Beta', 'Edit')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(selected).toHaveCount(0);
+
+    // Keyboard: Tab from the song to its menu button, Enter to open, Tab to the first item
+    await row('Beta').locator('.song-item').focus();
+    await page.keyboard.press('Tab');
+    await expect(actions('Beta')).toBeFocused();
+    await expect(actions('Beta')).toHaveCSS('opacity', '1');
+    await page.keyboard.press('Enter');
+    await expect(item('Beta', 'Edit')).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(item('Beta', 'Edit')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(selected).toHaveCount(0);
+
+    // The last row's menu fits in the window when the list is scrolled to the end
+    await actions('Zeta').click();
+    await expect(item('Zeta', 'Edit')).toBeInViewport({ ratio: 1 });
+    await expect(item('Zeta', 'Delete')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+
+    await row('Zeta').click({ button: 'right', position: { x: 60, y: 40 } });
+    await expect(item('Zeta', 'Edit')).toBeInViewport({ ratio: 1 });
+    await expect(item('Zeta', 'Delete')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+
+    // Practice history: Delete is off, with the reason
+    await actions('Alpha').click();
+    await expect(item('Alpha', 'Archive')).toBeEnabled();
+    await expect(item('Alpha', 'Delete')).toBeDisabled();
+    await expect(item('Alpha', 'Delete')).toHaveAttribute('title', /practice history/);
+    await page.keyboard.press('Escape');
+
+    // Practise Beta, then Gamma, in one session
+    await row('Beta').getByText('Beta').click();
+    await timerToggle.click();
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
+    await row('Gamma').getByText('Gamma').click();
+    await expect(tempo).toHaveValue('90');
+
+    // Edit, archive and delete other songs; Gamma stays open and timed
+    await actions('Delta').click();
+    await item('Delta', 'Edit').click();
+    const editor = page.getByRole('dialog', { name: 'Edit Song' });
+    await expect(editor.getByLabel('Title *')).toHaveValue('Delta');
+    await editor.getByLabel('Title *').fill('Renamed');
+    await editor.getByRole('button', { name: 'Save Song' }).click();
+    await expect(row('Renamed')).toBeVisible();
+
+    await actions('Renamed').click();
+    await item('Renamed', 'Archive').click();
+    await expect(row('Renamed')).toHaveCount(0);
+    await page.getByLabel('Archived').check();
+    await actions('Renamed').click();
+    await item('Renamed', 'Unarchive').click();
+    await expect(row('Renamed').locator('.badge-archived')).toHaveCount(0);
+
+    await actions('Epsilon').click();
+    await item('Epsilon', 'Delete').click();
+    await deleteDialog.getByRole('button', { name: 'Delete Permanently' }).click();
+    await expect(row('Epsilon')).toHaveCount(0);
+
+    await expect(selected).toContainText('Gamma');
+    await expect(tempo).toHaveValue('90');
+    await expect(timerToggle).toHaveText('Pause');
+
+    // Neither song in this session can be deleted, from the menu or the reader
+    for (const title of ['Gamma', 'Beta']) {
+      await actions(title).click();
+      await item(title, 'Delete').click();
+      await expect(blockedMessage).toBeVisible();
+      await expect(deleteDialog).not.toBeVisible();
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+    }
+    const readerDelete = page
+      .getByTestId('song-info-drawer')
+      .getByRole('button', { name: 'Delete', exact: true });
+    for (const title of ['Gamma', 'Beta']) {
+      await row(title).getByText(title).click();
+      await page.getByRole('button', { name: 'Song Info' }).click();
+      await readerDelete.click();
+      await expect(blockedMessage).toBeVisible();
+      await expect(deleteDialog).not.toBeVisible();
+      await page.getByRole('button', { name: 'Dismiss' }).click();
+    }
+
+    // After discarding the session, both ways work again
+    await page.getByTestId('timer-stop').click();
+    const savePanel = page.getByTestId('practice-save-modal');
+    await savePanel.getByRole('button', { name: 'Discard Session' }).click();
+    await savePanel.getByRole('button', { name: 'Confirm Discard All' }).click();
+    await expect(savePanel).not.toBeVisible();
+
+    await readerDelete.click();
+    await deleteDialog.getByRole('button', { name: 'Delete Permanently' }).click();
+    await expect(row('Beta')).toHaveCount(0);
+    await actions('Gamma').click();
+    await item('Gamma', 'Delete').click();
+    await deleteDialog.getByRole('button', { name: 'Delete Permanently' }).click();
+    await expect(row('Gamma')).toHaveCount(0);
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
