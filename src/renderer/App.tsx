@@ -48,6 +48,7 @@ import {
   FretboardDrawer,
   type FretboardExploreState,
 } from './components/FretboardDrawer';
+import { ActionMenu } from './components/ActionMenu';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomeSettingsPanel } from './components/MetronomeSettingsPanel';
 import { PdfReader } from './components/PdfReader';
@@ -770,6 +771,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
+      if (document.querySelector(':popover-open')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (
         editorState ||
@@ -1140,29 +1142,38 @@ export const App: React.FC = () => {
             <div className="sidebar-header">
               <div className="sidebar-title-row">
                 <h2 className="sidebar-title">Library ({library.songs.length})</h2>
-                <div className="sidebar-actions">
+                {library.documents.length === 0 ? (
                   <button
                     type="button"
-                    className="btn btn-sm btn-primary"
+                    className="btn btn-sm btn-primary btn-add-song"
+                    aria-label="Add song"
+                    title="Add song"
                     disabled={isReadOnly}
                     onClick={() => void handleImportPdf()}
                   >
-                    Import PDF
+                    +
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={isReadOnly || library.documents.length === 0}
-                    title={
-                      library.documents.length === 0
-                        ? 'Import a PDF first'
-                        : 'Add another song from an imported PDF'
-                    }
-                    onClick={() => setEditorState({ mode: 'create' })}
+                ) : (
+                  <ActionMenu
+                    label="Add song"
+                    className="btn btn-sm btn-primary btn-add-song"
+                    disabled={isReadOnly}
+                    items={[
+                      {
+                        label: 'Import PDF',
+                        disabled: isReadOnly,
+                        onSelect: () => void handleImportPdf(),
+                      },
+                      {
+                        label: 'Add Song from Existing PDF',
+                        disabled: isReadOnly,
+                        onSelect: () => setEditorState({ mode: 'create' }),
+                      },
+                    ]}
                   >
-                    + Song
-                  </button>
-                </div>
+                    +
+                  </ActionMenu>
+                )}
               </div>
 
               <div className="sidebar-controls">

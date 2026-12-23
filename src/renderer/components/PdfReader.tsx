@@ -429,6 +429,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (shortcutsDisabled || isTypingTarget(e.target)) return;
+      if (window.document.querySelector(':popover-open')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();

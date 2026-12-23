@@ -110,9 +110,10 @@ textarea {
   font-weight: 600;
 }
 
-.sidebar-actions {
-  display: flex;
-  gap: 6px;
+.btn.btn-add-song {
+  min-width: 28px;
+  font-size: 16px;
+  line-height: 1.2;
 }
 
 .sidebar-controls {
@@ -431,6 +432,47 @@ textarea {
 .btn-sm {
   padding: 4px 8px;
   font-size: 12px;
+}
+
+/* Popover menu, placed next to the button that opened it */
+.action-menu {
+  position-area: bottom span-right;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  margin: 4px 0;
+  min-width: 140px;
+  padding: 4px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+.action-menu-item {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  text-align: left;
+  font-size: 13px;
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.action-menu-item:hover:not(:disabled) {
+  background: var(--surface-alt);
+}
+
+.action-menu-item.danger {
+  color: var(--danger);
+}
+
+.action-menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .input,
