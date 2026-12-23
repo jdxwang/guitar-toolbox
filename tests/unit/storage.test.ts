@@ -1,0 +1,329 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { writeJsonAtomic } from '../../src/main/storage/atomicWrite';
+import { LibraryStore } from '../../src/main/storage/libraryStore';
+import { LocalConfigStore } from '../../src/main/storage/localConfig';
+
+async function createSamplePdf(filePath: string, pageCount: number, marker = 'test'): Promise<void> {
+  const doc = await PDFDocument.create();
+  doc.setTitle(marker);
+  for (let i = 0; i < pageCount; i += 1) {
+    const page = doc.addPage([300, 400]);
+    page.drawText(`${marker} - Page ${i + 1}`, { x: 24, y: 360, size: 14 });
+  }
+  const bytes = await doc.save();
+  await fs.writeFile(filePath, bytes);
+}
+
+describe('LibraryStore and storage rules', () => {
+  let tmpRoot: string;
+  let libraryDir: string;
+  let fixturesDir: string;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'guitar-toolbox-test-'));
+    libraryDir = path.join(tmpRoot, 'GuitarLibrary');
+    fixturesDir = path.join(tmpRoot, 'fixtures');
+    await fs.mkdir(fixturesDir, { recursive: true });
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('writes JSON atomically without leaving temporary files and preserves old file on failure', async () => {
+    const targetPath = path.join(tmpRoot, 'atomic.json');
+    await writeJsonAtomic(targetPath, { value: 'original' });
+
+    const dirEntriesAfterOk = await fs.readdir(tmpRoot);
+    expect(dirEntriesAfterOk.filter((f) => f.startsWith('.tmp-'))).toEqual([]);
+    expect(JSON.parse(await fs.readFile(targetPath, 'utf8'))).toEqual({ value: 'original' });
+
+    // Trigger serialization failure (BigInt cannot be JSON-stringified)
+    await expect(writeJsonAtomic(targetPath, { bad: BigInt(1) })).rejects.toThrow();
+
+    // Original file must remain intact and valid
+    expect(JSON.parse(await fs.readFile(targetPath, 'utf8'))).toEqual({ value: 'original' });
+    const dirEntriesAfterFail = await fs.readdir(tmpRoot);
+    expect(dirEntriesAfterFail.filter((f) => f.startsWith('.tmp-'))).toEqual([]);
+  });
+
+  it('creates 3 songs from 1 songbook PDF and syncs cleanly between two devices', async () => {
+    const songbookPdf = path.join(fixturesDir, 'Acoustic Songbook.pdf');
+    await createSamplePdf(songbookPdf, 20, 'Acoustic Songbook');
+
+    const deviceA = new LibraryStore('device-a');
+    const openA = await deviceA.open(libraryDir, { disableAutoRefresh: true });
+    expect(openA.status).toBe('opened');
+
+    const imported = await deviceA.importPdf(songbookPdf);
+    expect(imported.status).toBe('imported');
+    if (imported.status !== 'imported') throw new Error('expected imported');
+    expect(imported.document.pageCount).toBe(20);
+    expect(imported.document.storedRelativePath).toBe('pdfs/Acoustic Songbook.pdf');
+
+    // Duplicate import detection (even if copied under another filename)
+    const duplicateCopy = path.join(fixturesDir, 'Renamed Copy.pdf');
+    await fs.copyFile(songbookPdf, duplicateCopy);
+    const dupRes = await deviceA.importPdf(duplicateCopy);
+    expect(dupRes.status).toBe('duplicate');
+
+    // Add 3 songs from the single PDF (including shared page 6)
+    await deviceA.createSong({
+      title: 'Song One',
+      artist: 'Artist A',
+      attachments: [{ id: 'a1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 6 }],
+      capo: 0,
+      sections: [{ id: 'sec1', name: 'Intro', page: 1, targetBpm: 90 }],
+      notes: '',
+    });
+    await deviceA.createSong({
+      title: 'Song Two',
+      artist: 'Artist B',
+      attachments: [{ id: 'a2', type: 'pdf', documentId: imported.document.id, startPage: 6, endPage: 12 }],
+      capo: 2,
+      key: { tonic: 'E', scaleId: 'natural-minor' },
+      tuningId: 'half-step-down',
+      targetBpm: 120,
+      timeSignature: { beats: 4, unit: 4 },
+      sections: [],
+      notes: 'Watch the bridge.',
+    });
+    await deviceA.createSong({
+      title: 'Song Three',
+      artist: 'Artist C',
+      attachments: [{ id: 'a3', type: 'pdf', documentId: imported.document.id, startPage: 13, endPage: 20 }],
+      capo: 0,
+      sections: [],
+      notes: '',
+    });
+
+    const pdfFiles = await fs.readdir(path.join(libraryDir, 'pdfs'));
+    expect(pdfFiles).toEqual(['Acoustic Songbook.pdf']);
+
+    await deviceA.close();
+
+    // Device B opens the same folder and sees all 3 songs and 1 document
+    const deviceB = new LibraryStore('device-b');
+    const openB = await deviceB.open(libraryDir, { disableAutoRefresh: true });
+    expect(openB.status).toBe('opened');
+    if (openB.status !== 'opened') throw new Error('expected opened');
+    expect(openB.state.documents).toHaveLength(1);
+    expect(openB.state.songs).toHaveLength(3);
+    expect(openB.state.songs.map((s) => s.title).sort()).toEqual([
+      'Song One',
+      'Song Three',
+      'Song Two',
+    ]);
+    await deviceB.close();
+  });
+
+  it('sanitizes filenames with forbidden chars and resolves case-insensitive collisions', async () => {
+    const dirA = path.join(fixturesDir, 'a');
+    const dirB = path.join(fixturesDir, 'b');
+    await fs.mkdir(dirA, { recursive: true });
+    await fs.mkdir(dirB, { recursive: true });
+
+    const tricky1 = path.join(dirA, 'Cafe\u0301? Live.pdf');
+    const tricky2 = path.join(dirB, 'cafe\u0301? live.pdf');
+    await createSamplePdf(tricky1, 2, 'first-pdf');
+    await createSamplePdf(tricky2, 3, 'second-pdf');
+
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+
+    const r1 = await store.importPdf(tricky1);
+    const r2 = await store.importPdf(tricky2);
+    expect(r1.status).toBe('imported');
+    expect(r2.status).toBe('imported');
+    if (r1.status !== 'imported' || r2.status !== 'imported') throw new Error('expected imported');
+
+    expect(r1.document.storedRelativePath).toBe('pdfs/Caf\u00e9 Live.pdf');
+    expect(r2.document.storedRelativePath).toBe('pdfs/caf\u00e9 live-2.pdf');
+    await store.close();
+  });
+
+  it('reports damaged song files, leaves them untouched, and loads every other song', async () => {
+    const pdf = path.join(fixturesDir, 'Single.pdf');
+    await createSamplePdf(pdf, 4, 'single');
+
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    const imported = await store.importPdf(pdf);
+    if (imported.status !== 'imported') throw new Error('expected imported');
+
+    await store.createSong({
+      title: 'Healthy Song',
+      artist: 'Good Artist',
+      attachments: [{ id: 'a1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 4 }],
+      capo: 0,
+      sections: [],
+      notes: '',
+    });
+    await store.close();
+
+    // Write a deliberately damaged song file
+    const damagedPath = path.join(libraryDir, 'songs', 'broken-song.json');
+    const brokenContent = '{ "schemaVersion": 1, "id": "broken", "title": ';
+    await fs.writeFile(damagedPath, brokenContent, 'utf8');
+
+    const reopen = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(reopen.status).toBe('opened');
+    if (reopen.status !== 'opened') throw new Error('expected opened');
+    expect(reopen.state.songs).toHaveLength(1);
+    expect(reopen.state.songs[0]?.title).toBe('Healthy Song');
+    expect(reopen.state.damagedFiles).toHaveLength(1);
+    expect(reopen.state.damagedFiles[0]?.relativePath).toBe('songs/broken-song.json');
+
+    // Damaged file must remain untouched on disk
+    expect(await fs.readFile(damagedPath, 'utf8')).toBe(brokenContent);
+    await store.close();
+  });
+
+  it('enforces lock warnings for active locks, allows force open, and ignores expired locks', async () => {
+    const t0 = new Date('2026-12-23T10:00:00Z');
+    const t30s = new Date('2026-12-23T10:00:30Z');
+    const t3m = new Date('2026-12-23T10:03:00Z');
+
+    const deviceA = new LibraryStore('device-a');
+    const openA = await deviceA.open(libraryDir, {
+      now: t0,
+      disableAutoRefresh: true,
+      hostInfo: { hostname: 'MacBook-Pro', platform: 'darwin' },
+    });
+    expect(openA.status).toBe('opened');
+
+    // 30s later: Device B gets locked warning
+    const deviceB = new LibraryStore('device-b');
+    const blockedB = await deviceB.open(libraryDir, { now: t30s, disableAutoRefresh: true });
+    expect(blockedB.status).toBe('locked');
+    if (blockedB.status !== 'locked') throw new Error('expected locked');
+    expect(blockedB.lock.hostname).toBe('MacBook-Pro');
+
+    // Force open succeeds
+    const forcedB = await deviceB.open(libraryDir, {
+      now: t30s,
+      force: true,
+      disableAutoRefresh: true,
+      hostInfo: { hostname: 'Windows-PC', platform: 'win32' },
+    });
+    expect(forcedB.status).toBe('opened');
+
+    // Device A closing must NOT remove Device B's lock
+    await deviceA.close();
+    const lockRaw = JSON.parse(await fs.readFile(path.join(libraryDir, 'lock.json'), 'utf8'));
+    expect(lockRaw.deviceId).toBe('device-b');
+
+    // After > 2 minutes (expired lock), Device C opens automatically
+    const deviceC = new LibraryStore('device-c');
+    const openC = await deviceC.open(libraryDir, { now: t3m, disableAutoRefresh: true });
+    expect(openC.status).toBe('opened');
+    await deviceC.close();
+
+    // Clean close removes lock.json
+    await expect(fs.access(path.join(libraryDir, 'lock.json'))).rejects.toThrow();
+  });
+
+  it('refuses to write when library.json has a newer schemaVersion', async () => {
+    await fs.mkdir(libraryDir, { recursive: true });
+    await fs.writeFile(
+      path.join(libraryDir, 'library.json'),
+      JSON.stringify({ schemaVersion: 2, libraryId: 'lib-future', createdAt: '2026-12-23T00:00:00Z' }),
+      'utf8'
+    );
+
+    const store = new LibraryStore('device-a');
+    const res = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(res.status).toBe('newer_schema');
+    if (res.status !== 'newer_schema') throw new Error('expected newer_schema');
+    expect(res.foundVersion).toBe(2);
+
+    // Must not have written lock.json or created subdirectories
+    await expect(fs.access(path.join(libraryDir, 'lock.json'))).rejects.toThrow();
+  });
+
+  it('blocks permanent deletion for songs with practice history and allows it when none exists', async () => {
+    const pdf = path.join(fixturesDir, 'Practice.pdf');
+    await createSamplePdf(pdf, 2, 'practice');
+
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    const imported = await store.importPdf(pdf);
+    if (imported.status !== 'imported') throw new Error('expected imported');
+
+    const songWithHistory = await store.createSong({
+      title: 'Played Song',
+      artist: 'Someone',
+      attachments: [{ id: 'a1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 }],
+      capo: 0,
+      sections: [],
+      notes: '',
+    });
+    const songWithoutHistory = await store.createSong({
+      title: 'Unplayed Song',
+      artist: 'Someone',
+      attachments: [{ id: 'a2', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 }],
+      capo: 0,
+      sections: [],
+      notes: '',
+    });
+
+    // Write a practice record for songWithHistory
+    const sessionDir = path.join(libraryDir, 'sessions', 'device-a');
+    await fs.mkdir(sessionDir, { recursive: true });
+    const record = {
+      schemaVersion: 1,
+      id: 'rec-1',
+      revision: 1,
+      deleted: false,
+      groupId: 'grp-1',
+      deviceId: 'device-a',
+      source: 'timer',
+      activity: { type: 'song', songId: songWithHistory.id, sectionId: null },
+      startedAt: '2026-12-23T05:00:00Z',
+      localDate: '2026-12-23',
+      activeSeconds: 300,
+      tempoSegments: [],
+      bestTempos: { perfect: null, clean: 100, sloppy: null },
+      comment: '',
+      updatedAt: '2026-12-23T05:05:00Z',
+    };
+    await fs.writeFile(
+      path.join(sessionDir, '2026-12.jsonl'),
+      `${JSON.stringify(record)}\n`,
+      'utf8'
+    );
+
+    // Song with history cannot be deleted
+    await expect(store.deleteSong(songWithHistory.id)).rejects.toThrow(/practice history/i);
+
+    // Song without history can be deleted
+    await store.deleteSong(songWithoutHistory.id);
+    expect(store.getState()?.songs.map((s) => s.id)).toEqual([songWithHistory.id]);
+
+    // Archiving still works on song with history
+    const archived = await store.setSongArchived(songWithHistory.id, true);
+    expect(archived.archived).toBe(true);
+
+    await store.close();
+  });
+
+  it('persists local config separately per computer with a stable deviceId', async () => {
+    const userData = path.join(tmpRoot, 'userData');
+    const cfgStore = new LocalConfigStore(userData);
+    const first = await cfgStore.load();
+    expect(first.deviceId).toBeTruthy();
+    expect(first.theme).toBe('light');
+
+    await cfgStore.update((c) => ({ ...c, theme: 'dark', libraryPath: libraryDir }));
+
+    const cfgStore2 = new LocalConfigStore(userData);
+    const loaded = await cfgStore2.load();
+    expect(loaded.deviceId).toBe(first.deviceId);
+    expect(loaded.theme).toBe('dark');
+    expect(loaded.libraryPath).toBe(libraryDir);
+  });
+});
