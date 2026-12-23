@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, screen, session } from 'electron';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
@@ -16,6 +16,7 @@ import {
   SongViewStateSchema,
   type PracticeRecord,
 } from '../core/schemas';
+import { resolveVisibleWindowBounds } from '../core/windowBounds';
 import { LibraryStore } from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
 import { LocalPracticeStore } from './storage/localPracticeStore';
@@ -169,13 +170,16 @@ async function getLibraryStore(): Promise<LibraryStore> {
 async function createWindow(): Promise<void> {
   const cfg = await getConfigStore().load();
   const bounds = cfg.windowBounds;
+  const displayWorkAreas = screen.getAllDisplays().map((d) => d.workArea);
+  const primaryWorkArea = screen.getPrimaryDisplay().workArea;
+  const resolvedBounds = resolveVisibleWindowBounds(bounds, displayWorkAreas, primaryWorkArea);
 
   mainWindow = new BrowserWindow({
     title: 'guitar-toolbox',
-    width: bounds?.width ?? 1280,
-    height: bounds?.height ?? 800,
-    x: bounds?.x,
-    y: bounds?.y,
+    width: resolvedBounds.width,
+    height: resolvedBounds.height,
+    x: resolvedBounds.x,
+    y: resolvedBounds.y,
     minWidth: 1024,
     minHeight: 680,
     show: false,

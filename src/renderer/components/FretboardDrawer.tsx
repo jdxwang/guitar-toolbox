@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { TONICS } from '../../core/constants';
+import { formatUserError } from '../../core/errorFormat';
 import type { SaveCustomTuningInput } from '../../core/ipc';
 import {
   computeFretboardGrid,
@@ -64,6 +65,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
   const [customNotesText, setCustomNotesText] = useState('E A D G B E');
   const [customShift, setCustomShift] = useState(0);
   const [customError, setCustomError] = useState<string | null>(null);
+  const [drawerError, setDrawerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const allTunings = useMemo(() => getAllTunings(customTunings), [customTunings]);
@@ -228,8 +230,14 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               type="button"
               className="btn btn-sm btn-danger"
               onClick={() => {
-                void onDeleteCustomTuning(activeTuning.id);
-                onChangeExplore({ ...explore, tuningId: 'standard' });
+                setDrawerError(null);
+                void onDeleteCustomTuning(activeTuning.id)
+                  .then(() => {
+                    onChangeExplore({ ...explore, tuningId: 'standard' });
+                  })
+                  .catch((err) => {
+                    setDrawerError(formatUserError(err, 'Could not delete custom tuning.'));
+                  });
               }}
               title="Delete selected custom tuning"
             >
@@ -316,8 +324,15 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               disabled={!songDiffersFromExplore || saving}
               data-testid="fretboard-save-to-song"
               onClick={() => {
+                setDrawerError(null);
                 setSaving(true);
-                void onSaveToSong(explore).finally(() => setSaving(false));
+                void onSaveToSong(explore)
+                  .catch((err) => {
+                    setDrawerError(
+                      formatUserError(err, 'Could not save fretboard settings to song.')
+                    );
+                  })
+                  .finally(() => setSaving(false));
               }}
             >
               {saving ? 'Saving…' : 'Save to song'}
@@ -392,6 +407,21 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
           )}
         </div>
       </div>
+
+      {drawerError && (
+        <div className="banner" role="alert" data-testid="fretboard-error">
+          <div className="banner-header">
+            <span>{drawerError}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setDrawerError(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {customFormOpen && (
         <form

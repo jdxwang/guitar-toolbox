@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { TIME_SIGNATURE_UNITS, type TimeSignatureUnit } from '../../core/constants';
 import {
   clampBpm,
@@ -69,6 +69,30 @@ export const MetronomeSettingsPanel: React.FC<MetronomeSettingsPanelProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [presetError, setPresetError] = useState<string | null>(null);
   const [savingPreset, setSavingPreset] = useState(false);
+  const [startBpmDraft, setStartBpmDraft] = useState<string | null>(null);
+  const [endBpmDraft, setEndBpmDraft] = useState<string | null>(null);
+  const skipNextStartBlurRef = useRef(false);
+  const skipNextEndBlurRef = useRef(false);
+
+  const commitStartBpmDraft = () => {
+    const draft = startBpmDraft;
+    setStartBpmDraft(null);
+    if (draft === null) return;
+    const parsed = Number.parseInt(draft, 10);
+    if (Number.isFinite(parsed)) {
+      onChangeSpeedTrainer({ startBpm: clampBpm(parsed) });
+    }
+  };
+
+  const commitEndBpmDraft = () => {
+    const draft = endBpmDraft;
+    setEndBpmDraft(null);
+    if (draft === null) return;
+    const parsed = Number.parseInt(draft, 10);
+    if (Number.isFinite(parsed)) {
+      onChangeSpeedTrainer({ endBpm: clampBpm(parsed) });
+    }
+  };
 
   const canUseDottedQuarter = supportsDottedQuarter(config.timeSignature);
   const effectiveBeats = getEffectiveBeatsPerBar(config.timeSignature, config.beatUnit);
@@ -338,31 +362,69 @@ export const MetronomeSettingsPanel: React.FC<MetronomeSettingsPanelProps> = ({
             <label className="metronome-field">
               <span>Start</span>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 className="input"
-                min={20}
-                max={300}
                 aria-label="Trainer start BPM"
                 disabled={!config.speedTrainer.enabled}
-                value={config.speedTrainer.startBpm}
-                onChange={(e) =>
-                  onChangeSpeedTrainer({ startBpm: clampBpm(Number(e.target.value)) })
-                }
+                value={startBpmDraft ?? String(config.speedTrainer.startBpm)}
+                onFocus={() => {
+                  skipNextStartBlurRef.current = false;
+                  setStartBpmDraft(String(config.speedTrainer.startBpm));
+                }}
+                onChange={(e) => setStartBpmDraft(e.target.value)}
+                onBlur={() => {
+                  if (skipNextStartBlurRef.current) {
+                    skipNextStartBlurRef.current = false;
+                    return;
+                  }
+                  commitStartBpmDraft();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitStartBpmDraft();
+                    skipNextStartBlurRef.current = true;
+                    (e.target as HTMLInputElement).blur();
+                  } else if (e.key === 'Escape') {
+                    skipNextStartBlurRef.current = true;
+                    setStartBpmDraft(null);
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
               />
             </label>
             <label className="metronome-field">
               <span>End</span>
               <input
-                type="number"
+                type="text"
+                inputMode="numeric"
                 className="input"
-                min={20}
-                max={300}
                 aria-label="Trainer end BPM"
                 disabled={!config.speedTrainer.enabled}
-                value={config.speedTrainer.endBpm}
-                onChange={(e) =>
-                  onChangeSpeedTrainer({ endBpm: clampBpm(Number(e.target.value)) })
-                }
+                value={endBpmDraft ?? String(config.speedTrainer.endBpm)}
+                onFocus={() => {
+                  skipNextEndBlurRef.current = false;
+                  setEndBpmDraft(String(config.speedTrainer.endBpm));
+                }}
+                onChange={(e) => setEndBpmDraft(e.target.value)}
+                onBlur={() => {
+                  if (skipNextEndBlurRef.current) {
+                    skipNextEndBlurRef.current = false;
+                    return;
+                  }
+                  commitEndBpmDraft();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    commitEndBpmDraft();
+                    skipNextEndBlurRef.current = true;
+                    (e.target as HTMLInputElement).blur();
+                  } else if (e.key === 'Escape') {
+                    skipNextEndBlurRef.current = true;
+                    setEndBpmDraft(null);
+                    (e.target as HTMLInputElement).blur();
+                  }
+                }}
               />
             </label>
             <label className="metronome-field">

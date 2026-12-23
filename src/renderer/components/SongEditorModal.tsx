@@ -1,18 +1,19 @@
 import React, { useMemo, useState } from 'react';
 import {
-  BUILT_IN_TUNINGS,
   SCALES,
   TIME_SIGNATURE_UNITS,
   TONICS,
   type TimeSignatureUnit,
 } from '../../core/constants';
 import type { CreateSongInput, UpdateSongInput } from '../../core/ipc';
-import type { DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
+import { getAllTunings } from '../../core/musicTheory';
+import type { CustomTuning, DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
 import { PdfThumbnailPicker } from './PdfThumbnailPicker';
 
 interface SongEditorModalProps {
   mode: 'create' | 'edit';
   documents: DocumentRecord[];
+  customTunings: CustomTuning[];
   initialDocumentId?: string;
   initialSong?: SongRecord;
   onClose: () => void;
@@ -37,12 +38,14 @@ function makeUuid(): string {
 export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   mode,
   documents,
+  customTunings,
   initialDocumentId,
   initialSong,
   onClose,
   onSaveCreate,
   onSaveEdit,
 }) => {
+  const allTunings = useMemo(() => getAllTunings(customTunings), [customTunings]);
   const defaultDocId =
     initialSong?.attachments[0]?.documentId ?? initialDocumentId ?? documents[0]?.id ?? '';
   const initialDoc = documents.find((d) => d.id === defaultDocId);
@@ -419,9 +422,9 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
                 onChange={(e) => setTuningId(e.target.value)}
               >
                 <option value="">Not set</option>
-                {BUILT_IN_TUNINGS.map((t) => (
+                {allTunings.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name} ({t.notes})
+                    {t.name} ({t.notes.join(' ')})
                   </option>
                 ))}
               </select>

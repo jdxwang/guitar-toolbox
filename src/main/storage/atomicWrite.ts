@@ -78,6 +78,8 @@ export async function copyFileAtomic(sourcePath: string, destPath: string): Prom
   let handle: fs.FileHandle | null = null;
   try {
     await fs.copyFile(sourcePath, tmpPath);
+    // Ensure the temporary copy is writable even if the source file is read-only (e.g. mode 0444)
+    await fs.chmod(tmpPath, 0o644);
     handle = await fs.open(tmpPath, 'r+');
     await handle.sync();
     await handle.close();

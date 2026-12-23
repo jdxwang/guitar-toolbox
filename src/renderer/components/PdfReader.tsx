@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
-import { BUILT_IN_TUNINGS, SCALES } from '../../core/constants';
+import { SCALES } from '../../core/constants';
+import { getAllTunings } from '../../core/musicTheory';
 import {
   clampSongPage,
   computeSinglePageScale,
@@ -19,12 +20,13 @@ import {
   type PdfZoomMode,
   type SongViewState,
 } from '../../core/pdfReader';
-import type { DocumentRecord, SongRecord } from '../../core/schemas';
+import type { CustomTuning, DocumentRecord, SongRecord } from '../../core/schemas';
 import { openLibraryPdf, type PdfErrorKind } from '../lib/pdfLoader';
 
 interface PdfReaderProps {
   song: SongRecord;
   document: DocumentRecord | null;
+  customTunings: CustomTuning[];
   onRegisterJump?: (jumpFn: ((songPage: number) => void) | null) => void;
   shortcutsDisabled: boolean;
   isReadOnly: boolean;
@@ -219,6 +221,7 @@ const FitWidthPageSlot: React.FC<FitWidthPageSlotProps> = ({
 export const PdfReader: React.FC<PdfReaderProps> = ({
   song,
   document,
+  customTunings,
   onRegisterJump,
   shortcutsDisabled,
   isReadOnly,
@@ -240,6 +243,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [showSongInfo, setShowSongInfo] = useState(false);
   const [effectiveScale, setEffectiveScale] = useState<number>(1);
   const [renderCount, setRenderCount] = useState<number>(0);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   const [pdfLoad, setPdfLoad] = useState<{
     docId: string;
@@ -324,7 +328,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [song.id, viewState, stateLoaded]);
 
-  // Open PDF via byte-range transport when documentId changes
+  // Open PDF via byte-range transport when documentId changes or user retries
   useEffect(() => {
     if (!documentId) return;
     let cancelled = false;
@@ -335,8 +339,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     dimsCache.clear();
 
     async function load() {
+      setPdfLoad({ docId: documentId, pdfDoc: null, error: null });
       try {
-        const opened = await openLibraryPdf(documentId);
+        const opened = await openLibraryPdf(documentId, {
+          onError: (err) => {
+            if (!cancelled) {
+              setPdfLoad({
+                docId: documentId,
+                pdfDoc: null,
+                error: { kind: err.kind, message: err.message },
+              });
+            }
+          },
+        });
         if (cancelled) {
           await opened.destroy();
           return;
@@ -365,7 +380,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         void handle.destroy();
       }
     };
-  }, [documentId]);
+  }, [documentId, reloadNonce]);
 
   const scrollToFitWidthPage = useCallback((songPage: number) => {
     const el = fitWidthSlotEls.current.get(songPage);
@@ -675,8 +690,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const scaleName = song.key
     ? (SCALES.find((s) => s.id === song.key?.scaleId)?.name ?? song.key.scaleId)
     : null;
+  const allTunings = useMemo(() => getAllTunings(customTunings), [customTunings]);
   const tuningMeta = song.tuningId
-    ? BUILT_IN_TUNINGS.find((t) => t.id === song.tuningId)
+    ? allTunings.find((t) => t.id === song.tuningId)
     : null;
 
   return (
@@ -892,7 +908,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 ? 'PDF File Missing'
                 : loadError.kind === 'password'
                   ? 'Password-Protected PDF'
-                  : 'Unable to Display PDF'}
+                  : loadError.kind === 'unavailable'
+                    ? 'Library Unavailable'
+                    : 'Unable to Display PDF'}
             </h2>
             <p className="muted">{loadError.message}</p>
             {document && (
@@ -900,6 +918,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 Expected file: <code>{document.storedRelativePath}</code>
               </p>
             )}
+            <div style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setReloadNonce((n) => n + 1)}
+              >
+                Retry
+              </button>
+            </div>
           </div>
         ) : !pdfDoc ? (
           <div className="pdf-loading muted">Loading PDF…</div>

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   clampBpm,
   getEffectiveBeatsPerBar,
@@ -28,6 +28,7 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
   onToggleSettings,
 }) => {
   const [bpmDraft, setBpmDraft] = useState<string | null>(null);
+  const skipNextBlurRef = useRef(false);
 
   const commitBpmDraft = () => {
     const draft = bpmDraft;
@@ -78,14 +79,25 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
           aria-label="Tempo BPM"
           data-testid="metronome-bpm-input"
           value={bpmDraft ?? String(config.bpm)}
-          onFocus={() => setBpmDraft(String(config.bpm))}
+          onFocus={() => {
+            skipNextBlurRef.current = false;
+            setBpmDraft(String(config.bpm));
+          }}
           onChange={(e) => setBpmDraft(e.target.value)}
-          onBlur={commitBpmDraft}
+          onBlur={() => {
+            if (skipNextBlurRef.current) {
+              skipNextBlurRef.current = false;
+              return;
+            }
+            commitBpmDraft();
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               commitBpmDraft();
+              skipNextBlurRef.current = true;
               (e.target as HTMLInputElement).blur();
             } else if (e.key === 'Escape') {
+              skipNextBlurRef.current = true;
               setBpmDraft(null);
               (e.target as HTMLInputElement).blur();
             }

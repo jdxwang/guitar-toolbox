@@ -112,6 +112,7 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
     pdfDoc: PDFDocumentProxy | null;
     error: string | null;
   }>({ docId: documentId, pdfDoc: null, error: null });
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [pickStage, setPickStage] = useState<'start' | 'end'>('start');
 
   const pdfDoc = loadedState.docId === documentId ? loadedState.pdfDoc : null;
@@ -122,8 +123,19 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
     let handle: { doc: PDFDocumentProxy; destroy: () => Promise<void> } | null = null;
 
     async function load() {
+      setLoadedState({ docId: documentId, pdfDoc: null, error: null });
       try {
-        const opened = await openLibraryPdf(documentId);
+        const opened = await openLibraryPdf(documentId, {
+          onError: (err) => {
+            if (!cancelled) {
+              setLoadedState({
+                docId: documentId,
+                pdfDoc: null,
+                error: err.message,
+              });
+            }
+          },
+        });
         if (cancelled) {
           await opened.destroy();
           return;
@@ -148,7 +160,7 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
         void handle.destroy();
       }
     };
-  }, [documentId]);
+  }, [documentId, reloadNonce]);
 
   const handleTileClick = (page: number) => {
     if (pickStage === 'start') {
@@ -166,7 +178,22 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
   };
 
   if (error) {
-    return <div className="error-text">Thumbnails unavailable: {error}</div>;
+    return (
+      <div
+        className="error-text"
+        data-testid="pdf-thumbnail-error"
+        style={{ display: 'flex', alignItems: 'center', gap: 10 }}
+      >
+        <span>Thumbnails unavailable: {error}</span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => setReloadNonce((n) => n + 1)}
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
 
   return (
@@ -181,7 +208,7 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
           const page = idx + 1;
           return (
             <ThumbnailTile
-              key={`${documentId}-${page}`}
+              key={`${documentId}-${reloadNonce}-${page}`}
               pdfDoc={pdfDoc}
               pageNumber={page}
               inRange={page >= startPage && page <= endPage}

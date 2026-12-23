@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatUserError } from '../core/errorFormat';
 import type {
   CreateSongInput,
   LibraryState,
@@ -279,8 +280,14 @@ export const App: React.FC = () => {
     ) => {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
-      const result = await window.guitarToolbox.openLibrary(trimmed, options);
-      handleOpenResult(result);
+      try {
+        const result = await window.guitarToolbox.openLibrary(trimmed, options);
+        handleOpenResult(result);
+      } catch (err) {
+        const message = formatUserError(err, 'Could not open the selected library folder.');
+        setOpenError(message);
+        setActionError(message);
+      }
     },
     [handleOpenResult]
   );
@@ -289,9 +296,13 @@ export const App: React.FC = () => {
     async (targetPath: string) => {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
-      const confirmed = await window.guitarToolbox.confirmLibraryFolder(trimmed);
-      if (!confirmed) return;
-      await openLibraryPath(trimmed, { createIfMissing: false });
+      try {
+        const confirmed = await window.guitarToolbox.confirmLibraryFolder(trimmed);
+        if (!confirmed) return;
+        await openLibraryPath(trimmed, { createIfMissing: false });
+      } catch (err) {
+        setOpenError(formatUserError(err, 'Could not open the selected library folder.'));
+      }
     },
     [openLibraryPath]
   );
@@ -300,9 +311,13 @@ export const App: React.FC = () => {
     async (targetPath: string) => {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
-      const confirmed = await window.guitarToolbox.confirmCreateLibrary(trimmed);
-      if (!confirmed) return;
-      await openLibraryPath(trimmed, { createIfMissing: true });
+      try {
+        const confirmed = await window.guitarToolbox.confirmCreateLibrary(trimmed);
+        if (!confirmed) return;
+        await openLibraryPath(trimmed, { createIfMissing: true });
+      } catch (err) {
+        setOpenError(formatUserError(err, 'Could not create a library in the selected folder.'));
+      }
     },
     [openLibraryPath]
   );
@@ -913,25 +928,37 @@ export const App: React.FC = () => {
   }, [library, selectedSong]);
 
   const handleChooseFolder = async () => {
-    const folder = await window.guitarToolbox.chooseLibraryFolder();
-    if (folder) {
-      setManualPath(folder);
-      await openLibraryPath(folder, { createIfMissing: false });
+    try {
+      const folder = await window.guitarToolbox.chooseLibraryFolder();
+      if (folder) {
+        setManualPath(folder);
+        await openLibraryPath(folder, { createIfMissing: false });
+      }
+    } catch (err) {
+      setOpenError(formatUserError(err, 'Could not open library folder.'));
     }
   };
 
   const handleChooseCreateFolder = async () => {
-    const folder = await window.guitarToolbox.chooseCreateLibraryFolder();
-    if (folder) {
-      setManualPath(folder);
-      await openLibraryPath(folder, { createIfMissing: true });
+    try {
+      const folder = await window.guitarToolbox.chooseCreateLibraryFolder();
+      if (folder) {
+        setManualPath(folder);
+        await openLibraryPath(folder, { createIfMissing: true });
+      }
+    } catch (err) {
+      setOpenError(formatUserError(err, 'Could not create library folder.'));
     }
   };
 
   const handleReopenLibrary = async () => {
     setActionError(null);
-    const result = await window.guitarToolbox.reloadLibrary();
-    handleOpenResult(result);
+    try {
+      const result = await window.guitarToolbox.reloadLibrary();
+      handleOpenResult(result);
+    } catch (err) {
+      setActionError(formatUserError(err, 'Could not reopen library.'));
+    }
   };
 
   const handleSwitchLibrary = async () => {
@@ -976,21 +1003,25 @@ export const App: React.FC = () => {
 
   const handleImportPdf = async () => {
     setActionError(null);
-    const result = await window.guitarToolbox.pickAndImportPdf();
-    if (result.status === 'cancelled') return;
-    if (result.status === 'error') {
-      setActionError(result.message);
-      return;
+    try {
+      const result = await window.guitarToolbox.pickAndImportPdf();
+      if (result.status === 'cancelled') return;
+      if (result.status === 'error') {
+        setActionError(result.message);
+        return;
+      }
+      if (result.status === 'duplicate') {
+        setDuplicateDocPrompt(result.existingDocument);
+        return;
+      }
+      // Refresh local library state with the new document and open Song Editor
+      setLibrary((prev) =>
+        prev ? { ...prev, documents: [...prev.documents, result.document] } : prev
+      );
+      setEditorState({ mode: 'create', initialDocumentId: result.document.id });
+    } catch (err) {
+      setActionError(formatUserError(err, 'Could not import PDF.'));
     }
-    if (result.status === 'duplicate') {
-      setDuplicateDocPrompt(result.existingDocument);
-      return;
-    }
-    // Refresh local library state with the new document and open Song Editor
-    setLibrary((prev) =>
-      prev ? { ...prev, documents: [...prev.documents, result.document] } : prev
-    );
-    setEditorState({ mode: 'create', initialDocumentId: result.document.id });
   };
 
   const handleSaveCreateSong = async (input: CreateSongInput, addAnother: boolean) => {
@@ -1014,6 +1045,16 @@ export const App: React.FC = () => {
     );
     if (selectedSongId === updated.id) {
       applySongToFretboard(updated);
+      if (selectedSectionId && !updated.sections.some((s) => s.id === selectedSectionId)) {
+        setSelectedSectionId('');
+        if (timerEngineRef.current.getStatus() !== 'idle') {
+          timerEngineRef.current.switchActivity(
+            { type: 'song', songId: updated.id, sectionId: null },
+            Date.now()
+          );
+          persistRecoveryNow(library?.libraryPath ?? null);
+        }
+      }
     }
     setEditorState(null);
   };
@@ -1376,6 +1417,7 @@ export const App: React.FC = () => {
               key={selectedSong.id}
               song={selectedSong}
               document={selectedDocument}
+              customTunings={library.settings.customTunings}
               onRegisterJump={handleRegisterJump}
               shortcutsDisabled={hasModalOpen}
               isReadOnly={isReadOnly}
@@ -1718,6 +1760,7 @@ export const App: React.FC = () => {
         <SongEditorModal
           mode={editorState.mode}
           documents={library.documents}
+          customTunings={library.settings.customTunings}
           initialDocumentId={
             editorState.mode === 'create' ? editorState.initialDocumentId : undefined
           }
