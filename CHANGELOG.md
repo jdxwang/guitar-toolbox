@@ -1,0 +1,33 @@
+# Changelog
+
+Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- **Automated checks:** every pull request and push to `main` is tested on Windows and Mac, and dependencies are audited weekly.
+- **Automated releases:** pushing a version tag tests and builds the app, then creates a draft release. Downloads built this way come with an attestation, so you can verify they came from this repo.
+- **Dependency updates:** Dependabot proposes npm and GitHub Actions updates monthly.
+
+## [0.1.0] - 2026-12-23
+
+First release, for Mac (Apple silicon) and Windows (64-bit).
+
+### Added
+
+- **Tabs:** import a PDF or songbook and give each song its own page range. Read in single-page, two-page or fit-width view, and jump between song sections. The app remembers your page and zoom for each song.
+- **Song library:** search by title or artist, sort by title, artist or last practised, and archive songs you're not playing. Each song can store its key, tuning, capo, target tempo, time signature, sections and notes.
+- **Metronome:** 20–300 BPM with tap tempo, per-beat accents, subdivisions, swing and a count-in of up to 4 bars. Includes a speed trainer, muted bars, a choice of click sounds and saved presets.
+- **Practice log:** a timer that records the tempos you play at, plus manual entries. See practice totals, a tempo chart and progress towards each song's target tempo. Unsaved practice can be recovered after a crash.
+- **Fretboard:** 17 scales, 9 built-in tunings, custom tunings and capo support, with 12, 15, 22 or 24 frets.
+- **Keyboard shortcuts:** `Space` for the metronome, `↑`/`↓` for tempo (hold `Shift` for steps of 5), `←`/`→` to turn pages, `T` for the timer, `F` for the fretboard and `L` for the song list.
+- **Your data:** everything stays in a folder you choose, which you can share between computers and edit on one at a time. Songs, settings and practice records are backed up daily, keeping the latest 14 backups. PDFs are not included in these backups.
+- **Light and dark themes.**
+
+### Known limitations
+
+- The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
+
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jdxwang/guitar-toolbox/releases/tag/v0.1.0
