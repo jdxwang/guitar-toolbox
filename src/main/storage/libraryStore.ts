@@ -10,6 +10,8 @@ import {
 import {
   CreateSongInputSchema,
   SaveMetronomePresetInputSchema,
+  SavePracticeRecordInputSchema,
+  UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
   type CreateSongInput,
   type DamagedFileReport,
@@ -17,8 +19,15 @@ import {
   type LibraryState,
   type OpenLibraryResult,
   type SaveMetronomePresetInput,
+  type SavePracticeRecordInput,
+  type UpdatePracticeRecordInput,
   type UpdateSongInput,
 } from '../../core/ipc';
+import {
+  formatLocalDate,
+  getMonthKeyFromLocalDate,
+  mergePracticeRecords,
+} from '../../core/practiceTracker';
 import {
   detectNewerSchemaVersion,
   DocumentRecordSchema,
@@ -238,8 +247,8 @@ export class LibraryStore {
       newerVersionFound = Math.max(newerVersionFound ?? 0, songsResult.newerVersion);
     }
 
-    // Scan sessions for songs with practice history
-    const historyResult = await scanSongIdsWithHistory(resolvedPath);
+    // Scan sessions for practice history, merged records, and last practised BPM
+    const historyResult = await scanPracticeHistory(resolvedPath);
     damagedFiles.push(...historyResult.damaged);
     if (historyResult.newerVersion !== null) {
       newerVersionFound = Math.max(newerVersionFound ?? 0, historyResult.newerVersion);
@@ -260,7 +269,15 @@ export class LibraryStore {
       readOnlyReason,
       songIdsWithHistory: Array.from(historyResult.songIds),
       lastPractisedBpmBySongId: historyResult.lastPractisedBpmBySongId,
+      practiceRecords: historyResult.records,
     };
+
+    // Perform daily backup (first launch each day, keep latest 14 days) when writable
+    if (!readOnlyReason) {
+      await runDailyBackup(resolvedPath, now).catch(() => {
+        // Backup errors should not prevent opening the library
+      });
+    }
 
     return { status: 'opened', state: this.state };
   }
@@ -488,7 +505,7 @@ export class LibraryStore {
     }
 
     // Re-check sessions on disk to make sure no practice records exist
-    const historyCheck = await scanSongIdsWithHistory(state.libraryPath);
+    const historyCheck = await scanPracticeHistory(state.libraryPath);
     state.songIdsWithHistory = Array.from(historyCheck.songIds);
     if (historyCheck.songIds.has(songId)) {
       throw new Error(
@@ -677,6 +694,116 @@ export class LibraryStore {
     return updatedSettings.metronomePresets;
   }
 
+  buildNewPracticeRecords(rawInputs: readonly SavePracticeRecordInput[]): PracticeRecord[] {
+    this.requireWritableState();
+    const nowIso = new Date().toISOString();
+    const defaultGroupId = crypto.randomUUID();
+    return rawInputs.map((raw) => {
+      const input = SavePracticeRecordInputSchema.parse(raw);
+      return PracticeRecordSchema.parse({
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        id: input.id ?? crypto.randomUUID(),
+        revision: 1,
+        deleted: false,
+        groupId: input.groupId ?? defaultGroupId,
+        deviceId: this.deviceId,
+        source: input.source,
+        activity: input.activity,
+        startedAt: input.startedAt,
+        localDate: input.localDate,
+        activeSeconds: input.activeSeconds,
+        tempoSegments: input.tempoSegments,
+        bestTempos: input.bestTempos,
+        comment: input.comment,
+        updatedAt: nowIso,
+      });
+    });
+  }
+
+  buildUpdatedPracticeRecord(rawInput: UpdatePracticeRecordInput): PracticeRecord {
+    const state = this.requireWritableState();
+    const input = UpdatePracticeRecordInputSchema.parse(rawInput);
+    const existing = state.practiceRecords.find((r) => r.id === input.id);
+    if (!existing) {
+      throw new Error(`Practice record not found: ${input.id}`);
+    }
+    return PracticeRecordSchema.parse({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      id: existing.id,
+      revision: existing.revision + 1,
+      deleted: false,
+      groupId: input.groupId,
+      deviceId: this.deviceId,
+      source: input.source,
+      activity: input.activity,
+      startedAt: input.startedAt,
+      localDate: input.localDate,
+      activeSeconds: input.activeSeconds,
+      tempoSegments: input.tempoSegments,
+      bestTempos: input.bestTempos,
+      comment: input.comment,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  buildDeletedPracticeRecord(recordId: string): PracticeRecord {
+    const state = this.requireWritableState();
+    const existing = state.practiceRecords.find((r) => r.id === recordId);
+    if (!existing) {
+      throw new Error(`Practice record not found: ${recordId}`);
+    }
+    return PracticeRecordSchema.parse({
+      ...existing,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      revision: existing.revision + 1,
+      deleted: true,
+      deviceId: this.deviceId,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  /**
+   * Appends practice records to this computer's own sessions/<deviceId>/YYYY-MM.jsonl file.
+   * Safe against truncated trailing lines (always starts on a new line) and idempotent on
+   * (id, revision) so retries after a network drop never write duplicates.
+   */
+  async appendPracticeRecords(records: readonly PracticeRecord[]): Promise<PracticeRecord[]> {
+    const state = this.requireWritableState();
+    if (records.length === 0) return state.practiceRecords;
+
+    // Verify library root is currently accessible (fails fast on disconnected network drive)
+    await fs.access(state.libraryPath);
+
+    const deviceDir = path.join(state.libraryPath, 'sessions', this.deviceId);
+    await fs.mkdir(deviceDir, { recursive: true });
+
+    // Group by target month file
+    const byMonth = new Map<string, PracticeRecord[]>();
+    for (const rawRec of records) {
+      const rec = PracticeRecordSchema.parse(rawRec);
+      const monthKey = getMonthKeyFromLocalDate(rec.localDate);
+      const bucket = byMonth.get(monthKey);
+      if (bucket) {
+        bucket.push(rec);
+      } else {
+        byMonth.set(monthKey, [rec]);
+      }
+    }
+
+    for (const [monthKey, monthRecords] of byMonth.entries()) {
+      const filePath = path.join(deviceDir, `${monthKey}.jsonl`);
+      await appendJsonlRecordsIdempotent(filePath, monthRecords);
+    }
+
+    // Merge into in-memory state
+    const merged = mergePracticeRecords([...state.practiceRecords, ...records]);
+    const derived = deriveHistorySummaries(merged);
+    state.practiceRecords = merged;
+    state.songIdsWithHistory = Array.from(derived.songIds);
+    state.lastPractisedBpmBySongId = derived.lastPractisedBpmBySongId;
+    return state.practiceRecords;
+  }
+
   private async resolveLibrarySubpath(
     libraryPath: string,
     relativePosixPath: string
@@ -816,14 +943,220 @@ async function loadJsonDirectory<T>(
   return { records, damaged, newerVersion };
 }
 
-async function scanSongIdsWithHistory(libraryPath: string): Promise<{
+async function appendJsonlRecordsIdempotent(
+  filePath: string,
+  records: readonly PracticeRecord[]
+): Promise<void> {
+  let existingText = '';
+  let fileExists = false;
+  try {
+    existingText = await fs.readFile(filePath, 'utf8');
+    fileExists = true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  const existingKeys = new Set<string>();
+  if (fileExists && existingText.length > 0) {
+    for (const line of existingText.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = PracticeRecordSchema.safeParse(JSON.parse(trimmed));
+        if (parsed.success) {
+          existingKeys.add(`${parsed.data.id}::${parsed.data.revision}`);
+        }
+      } catch {
+        // Leave corrupt lines untouched
+      }
+    }
+  }
+
+  const toWrite = records.filter((r) => !existingKeys.has(`${r.id}::${r.revision}`));
+  if (toWrite.length === 0) {
+    return;
+  }
+
+  const needsLeadingNewline =
+    fileExists && existingText.length > 0 && !existingText.endsWith('\n');
+  const payload =
+    (needsLeadingNewline ? '\n' : '') +
+    toWrite.map((r) => JSON.stringify(r)).join('\n') +
+    '\n';
+
+  const handle = await fs.open(filePath, 'a');
+  try {
+    await handle.writeFile(payload, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+const MAX_DAILY_BACKUPS = 14;
+
+/**
+ * On the first launch each day, copies all JSON and JSONL files (excluding pdfs/ and lock.json)
+ * into backups/YYYY-MM-DD/ and prunes backup folders beyond the latest 14 days.
+ */
+export async function runDailyBackup(libraryPath: string, now = new Date()): Promise<boolean> {
+  const dateKey = formatLocalDate(now);
+  const backupsRoot = path.join(libraryPath, 'backups');
+  const todayDir = path.join(backupsRoot, dateKey);
+
+  try {
+    await fs.access(todayDir);
+    // Today's backup already exists
+    return false;
+  } catch {
+    // Not backed up yet today
+  }
+
+  const tmpDir = path.join(backupsRoot, `.tmp-${dateKey}-${crypto.randomUUID()}`);
+  await fs.mkdir(tmpDir, { recursive: true });
+
+  try {
+    // Copy top-level library.json and settings.json
+    for (const topFile of ['library.json', 'settings.json']) {
+      const src = path.join(libraryPath, topFile);
+      try {
+        await fs.copyFile(src, path.join(tmpDir, topFile));
+      } catch {
+        // Ignore if missing
+      }
+    }
+
+    // Copy documents/*.json and songs/*.json
+    for (const dirName of ['documents', 'songs']) {
+      const srcDir = path.join(libraryPath, dirName);
+      const dstDir = path.join(tmpDir, dirName);
+      let entries: string[];
+      try {
+        entries = await fs.readdir(srcDir);
+      } catch {
+        continue;
+      }
+      const jsonFiles = entries.filter((f) => f.endsWith('.json') && !f.startsWith('.tmp-'));
+      if (jsonFiles.length > 0) {
+        await fs.mkdir(dstDir, { recursive: true });
+        for (const f of jsonFiles) {
+          await fs.copyFile(path.join(srcDir, f), path.join(dstDir, f));
+        }
+      }
+    }
+
+    // Copy sessions/<deviceId>/*.jsonl
+    const sessionsSrc = path.join(libraryPath, 'sessions');
+    try {
+      const deviceDirs = await fs.readdir(sessionsSrc);
+      for (const dev of deviceDirs) {
+        const devSrc = path.join(sessionsSrc, dev);
+        const stat = await fs.stat(devSrc).catch(() => null);
+        if (!stat || !stat.isDirectory()) continue;
+        const files = (await fs.readdir(devSrc)).filter((f) => f.endsWith('.jsonl'));
+        if (files.length === 0) continue;
+        const devDst = path.join(tmpDir, 'sessions', dev);
+        await fs.mkdir(devDst, { recursive: true });
+        for (const f of files) {
+          await fs.copyFile(path.join(devSrc, f), path.join(devDst, f));
+        }
+      }
+    } catch {
+      // No sessions yet
+    }
+
+    await fs.rename(tmpDir, todayDir);
+  } catch (err) {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+
+  // Prune older daily backups beyond MAX_DAILY_BACKUPS
+  try {
+    const entries = await fs.readdir(backupsRoot);
+    const dayDirs = entries.filter((name) => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort();
+    if (dayDirs.length > MAX_DAILY_BACKUPS) {
+      const toRemove = dayDirs.slice(0, dayDirs.length - MAX_DAILY_BACKUPS);
+      for (const oldDir of toRemove) {
+        await fs.rm(path.join(backupsRoot, oldDir), { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  } catch {
+    // Best-effort prune
+  }
+
+  return true;
+}
+
+function deriveHistorySummaries(mergedRecords: readonly PracticeRecord[]): {
+  songIds: Set<string>;
+  lastPractisedBpmBySongId: Record<string, number>;
+} {
+  const songIds = new Set<string>();
+  const latestTempoRecordBySongId = new Map<
+    string,
+    { startedAt: string; updatedAt: string; bpm: number }
+  >();
+
+  for (const record of mergedRecords) {
+    if (!record.deleted && record.activity.type === 'song') {
+      const songId = record.activity.songId;
+      songIds.add(songId);
+
+      let bpm: number | null = null;
+      if (record.tempoSegments.length > 0) {
+        const lastSeg = record.tempoSegments[record.tempoSegments.length - 1];
+        if (lastSeg) {
+          bpm = lastSeg.bpm;
+        }
+      } else {
+        const candidates = [
+          record.bestTempos.perfect,
+          record.bestTempos.clean,
+          record.bestTempos.sloppy,
+        ].filter((v): v is number => typeof v === 'number');
+        if (candidates.length > 0) {
+          bpm = Math.max(...candidates);
+        }
+      }
+
+      if (bpm !== null) {
+        const prev = latestTempoRecordBySongId.get(songId);
+        if (
+          !prev ||
+          record.startedAt > prev.startedAt ||
+          (record.startedAt === prev.startedAt && record.updatedAt > prev.updatedAt)
+        ) {
+          latestTempoRecordBySongId.set(songId, {
+            startedAt: record.startedAt,
+            updatedAt: record.updatedAt,
+            bpm,
+          });
+        }
+      }
+    }
+  }
+
+  const lastPractisedBpmBySongId: Record<string, number> = {};
+  for (const [songId, entry] of latestTempoRecordBySongId.entries()) {
+    lastPractisedBpmBySongId[songId] = entry.bpm;
+  }
+
+  return { songIds, lastPractisedBpmBySongId };
+}
+
+async function scanPracticeHistory(libraryPath: string): Promise<{
+  records: PracticeRecord[];
   songIds: Set<string>;
   lastPractisedBpmBySongId: Record<string, number>;
   damaged: DamagedFileReport[];
   newerVersion: number | null;
 }> {
   const sessionsDir = path.join(libraryPath, 'sessions');
-  const latestById = new Map<string, PracticeRecord>();
+  const allValidRecords: PracticeRecord[] = [];
   const damaged: DamagedFileReport[] = [];
   let newerVersion: number | null = null;
 
@@ -831,7 +1164,13 @@ async function scanSongIdsWithHistory(libraryPath: string): Promise<{
   try {
     deviceDirs = await fs.readdir(sessionsDir);
   } catch {
-    return { songIds: new Set(), lastPractisedBpmBySongId: {}, damaged, newerVersion };
+    return {
+      records: [],
+      songIds: new Set(),
+      lastPractisedBpmBySongId: {},
+      damaged,
+      newerVersion,
+    };
   }
 
   for (const deviceDir of deviceDirs) {
@@ -878,15 +1217,7 @@ async function scanSongIdsWithHistory(libraryPath: string): Promise<{
             });
             continue;
           }
-          const record = parsed.data;
-          const prev = latestById.get(record.id);
-          if (
-            !prev ||
-            record.revision > prev.revision ||
-            (record.revision === prev.revision && record.updatedAt > prev.updatedAt)
-          ) {
-            latestById.set(record.id, record);
-          }
+          allValidRecords.push(parsed.data);
         } catch {
           damaged.push({
             relativePath: `${relPath}:${i + 1}`,
@@ -897,55 +1228,8 @@ async function scanSongIdsWithHistory(libraryPath: string): Promise<{
     }
   }
 
-  const songIds = new Set<string>();
-  const latestTempoRecordBySongId = new Map<
-    string,
-    { startedAt: string; updatedAt: string; bpm: number }
-  >();
+  const merged = mergePracticeRecords(allValidRecords);
+  const { songIds, lastPractisedBpmBySongId } = deriveHistorySummaries(merged);
 
-  for (const record of latestById.values()) {
-    if (!record.deleted && record.activity.type === 'song') {
-      const songId = record.activity.songId;
-      songIds.add(songId);
-
-      let bpm: number | null = null;
-      if (record.tempoSegments.length > 0) {
-        const lastSeg = record.tempoSegments[record.tempoSegments.length - 1];
-        if (lastSeg) {
-          bpm = lastSeg.bpm;
-        }
-      } else {
-        const candidates = [
-          record.bestTempos.perfect,
-          record.bestTempos.clean,
-          record.bestTempos.sloppy,
-        ].filter((v): v is number => typeof v === 'number');
-        if (candidates.length > 0) {
-          bpm = Math.max(...candidates);
-        }
-      }
-
-      if (bpm !== null) {
-        const prev = latestTempoRecordBySongId.get(songId);
-        if (
-          !prev ||
-          record.startedAt > prev.startedAt ||
-          (record.startedAt === prev.startedAt && record.updatedAt > prev.updatedAt)
-        ) {
-          latestTempoRecordBySongId.set(songId, {
-            startedAt: record.startedAt,
-            updatedAt: record.updatedAt,
-            bpm,
-          });
-        }
-      }
-    }
-  }
-
-  const lastPractisedBpmBySongId: Record<string, number> = {};
-  for (const [songId, entry] of latestTempoRecordBySongId.entries()) {
-    lastPractisedBpmBySongId[songId] = entry.bpm;
-  }
-
-  return { songIds, lastPractisedBpmBySongId, damaged, newerVersion };
+  return { records: merged, songIds, lastPractisedBpmBySongId, damaged, newerVersion };
 }

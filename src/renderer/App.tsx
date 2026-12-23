@@ -3,6 +3,8 @@ import type {
   CreateSongInput,
   LibraryState,
   OpenLibraryResult,
+  SavePracticeRecordInput,
+  UpdatePracticeRecordInput,
   UpdateSongInput,
 } from '../core/ipc';
 import {
@@ -22,6 +24,15 @@ import {
   type MetronomeSubdivision,
 } from '../core/metronome';
 import { docPageToSongPage } from '../core/pdfReader';
+import {
+  extractDraftsFromRecovery,
+  formatDuration,
+  PracticeTimerEngine,
+  type FinalizedDraft,
+  type PracticeActivity,
+  type RecoverySnapshot,
+  type TimerStatus,
+} from '../core/practiceTracker';
 import type {
   DocumentRecord,
   LibraryLock,
@@ -33,6 +44,8 @@ import { filterAndSortSongs, type SongSortBy } from '../core/songFilter';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomeSettingsPanel } from './components/MetronomeSettingsPanel';
 import { PdfReader } from './components/PdfReader';
+import { PracticeHistoryModal } from './components/PracticeHistoryModal';
+import { PracticeSaveModal } from './components/PracticeSaveModal';
 import { SongEditorModal } from './components/SongEditorModal';
 import { MetronomeAudioEngine, type VisualBeatState } from './lib/metronomeAudio';
 
@@ -90,6 +103,31 @@ export const App: React.FC = () => {
   const tapTrackerRef = useRef<TapTempoTracker>(new TapTempoTracker());
   const volumeSaveTimerRef = useRef<number | null>(null);
 
+  // Practice timer, recovery, pending queue, and history state
+  const timerEngineRef = useRef<PracticeTimerEngine>(new PracticeTimerEngine());
+  const [timerStatus, setTimerStatus] = useState<TimerStatus>('idle');
+  const [timerDisplaySeconds, setTimerDisplaySeconds] = useState(0);
+  const [startTimerWithMetronome, setStartTimerWithMetronome] = useState(false);
+  const [savePanelDrafts, setSavePanelDrafts] = useState<{
+    drafts: FinalizedDraft[];
+    isRecovery: boolean;
+  } | null>(null);
+  const [recoveryPrompt, setRecoveryPrompt] = useState<RecoverySnapshot | null>(null);
+  const [confirmDiscardRecovery, setConfirmDiscardRecovery] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [pendingPracticeCount, setPendingPracticeCount] = useState(0);
+  const [pendingPracticeError, setPendingPracticeError] = useState<string | null>(null);
+  const metronomeRunningRef = useRef(false);
+  const metronomeBpmRef = useRef(metronomeConfig.bpm);
+
+  useEffect(() => {
+    metronomeRunningRef.current = metronomeRunning;
+  }, [metronomeRunning]);
+
+  useEffect(() => {
+    metronomeBpmRef.current = metronomeConfig.bpm;
+  }, [metronomeConfig.bpm]);
+
   // Initialize Web Audio metronome engine once
   useEffect(() => {
     const engine = new MetronomeAudioEngine(createDefaultMetronomeConfig(), {
@@ -97,6 +135,9 @@ export const App: React.FC = () => {
         setVisualBeat(beat);
       },
       onRunningChange: (running, activeBpm) => {
+        metronomeRunningRef.current = running;
+        metronomeBpmRef.current = activeBpm;
+        timerEngineRef.current.setMetronomeState(running, activeBpm, Date.now());
         setMetronomeRunning(running);
         setMetronomeConfig((prev) =>
           prev.bpm === activeBpm ? prev : { ...prev, bpm: activeBpm }
@@ -139,6 +180,40 @@ export const App: React.FC = () => {
       setSelectedSongId((prev) =>
         prev && result.state.songs.some((s) => s.id === prev) ? prev : null
       );
+      void window.guitarToolbox
+        .loadRecoverySnapshot()
+        .then((snap) => {
+          if (snap && snap.libraryPath === result.state.libraryPath) {
+            setRecoveryPrompt(snap);
+          } else {
+            setRecoveryPrompt(null);
+          }
+        })
+        .catch(() => {});
+      void window.guitarToolbox
+        .getPendingPracticeCount()
+        .then((count) => {
+          setPendingPracticeCount(count);
+          if (count > 0) {
+            void window.guitarToolbox.flushPendingPractice().then((res) => {
+              setPendingPracticeCount(res.pendingCount);
+              if (res.flushedCount > 0 && res.practiceRecords) {
+                setLibrary((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        practiceRecords: res.practiceRecords ?? prev.practiceRecords,
+                        lastPractisedBpmBySongId:
+                          res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
+                        songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
+                      }
+                    : prev
+                );
+              }
+            });
+          }
+        })
+        .catch(() => {});
       return;
     }
     if (result.status === 'locked') {
@@ -180,6 +255,7 @@ export const App: React.FC = () => {
         if (!active) return;
         setTheme(cfg.theme);
         setVolume(cfg.volume);
+        setStartTimerWithMetronome(cfg.startTimerWithMetronome);
         if (cfg.libraryPath) {
           setManualPath(cfg.libraryPath);
           const result = await window.guitarToolbox.openLibrary(cfg.libraryPath);
@@ -200,9 +276,66 @@ export const App: React.FC = () => {
     };
   }, [handleOpenResult]);
 
+  const getCurrentActivity = useCallback(
+    (songId: string | null = selectedSongId, sectionId: string = selectedSectionId): PracticeActivity => {
+      if (songId) {
+        return {
+          type: 'song',
+          songId,
+          sectionId: sectionId || null,
+        };
+      }
+      return { type: 'exercise', name: 'General practice' };
+    },
+    [selectedSongId, selectedSectionId]
+  );
+
+  const persistRecoveryNow = useCallback((libPath: string | null) => {
+    if (!libPath) return;
+    const snap = timerEngineRef.current.exportRecoverySnapshot(libPath, Date.now());
+    if (snap) {
+      void window.guitarToolbox.saveRecoverySnapshot(snap).catch(() => {});
+    }
+  }, []);
+
+  const handleToggleTimer = useCallback(() => {
+    if (!library || library.readOnlyReason) return;
+    const timer = timerEngineRef.current;
+    const now = Date.now();
+    if (timer.getStatus() === 'running') {
+      timer.pause(now);
+      setTimerStatus('paused');
+      setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
+      persistRecoveryNow(library.libraryPath);
+    } else {
+      const bpm = metronomeRunningRef.current ? metronomeBpmRef.current : null;
+      timer.start(getCurrentActivity(), now, bpm);
+      setTimerStatus('running');
+      setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
+      persistRecoveryNow(library.libraryPath);
+    }
+  }, [library, getCurrentActivity, persistRecoveryNow]);
+
+  const handleStopTimer = useCallback(() => {
+    const timer = timerEngineRef.current;
+    if (timer.getStatus() === 'idle') return;
+    const drafts = timer.stop(Date.now());
+    setTimerStatus('idle');
+    setTimerDisplaySeconds(0);
+    if (drafts.length > 0) {
+      setSavePanelDrafts({ drafts, isRecovery: false });
+    } else {
+      void window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+    }
+  }, []);
+
   const handleChangeBpm = useCallback((nextBpm: number) => {
     const clamped = clampBpm(nextBpm);
     engineRef.current?.setBpm(clamped);
+    metronomeBpmRef.current = clamped;
+    if (metronomeRunningRef.current) {
+      timerEngineRef.current.setMetronomeState(true, clamped, Date.now());
+    }
     setMetronomeConfig((prev) => ({ ...prev, bpm: clamped }));
   }, []);
 
@@ -212,9 +345,21 @@ export const App: React.FC = () => {
     if (engine.isRunning()) {
       engine.stop();
     } else {
+      if (
+        startTimerWithMetronome &&
+        library &&
+        !library.readOnlyReason &&
+        timerEngineRef.current.getStatus() === 'idle'
+      ) {
+        const now = Date.now();
+        timerEngineRef.current.start(getCurrentActivity(), now, metronomeBpmRef.current);
+        setTimerStatus('running');
+        setTimerDisplaySeconds(0);
+        persistRecoveryNow(library.libraryPath);
+      }
       void engine.start();
     }
-  }, []);
+  }, [startTimerWithMetronome, library, getCurrentActivity, persistRecoveryNow]);
 
   const handleTapTempo = useCallback(() => {
     const tappedBpm = tapTrackerRef.current.tap(performance.now());
@@ -355,17 +500,176 @@ export const App: React.FC = () => {
     );
   }, []);
 
-  // Keyboard shortcuts: L toggles library, Space toggles metronome, Up/Down adjusts BPM (±1 / Shift ±5)
+  // Timer display ticker (250 ms) & 10-second local crash recovery
+  useEffect(() => {
+    if (timerStatus === 'idle' || !library) return;
+    const displayInterval = window.setInterval(() => {
+      if (timerEngineRef.current.getStatus() === 'running') {
+        setTimerDisplaySeconds(timerEngineRef.current.getTotalActiveSeconds(Date.now()));
+      }
+    }, 250);
+    const recoveryInterval = window.setInterval(() => {
+      persistRecoveryNow(library.libraryPath);
+    }, 10_000);
+    return () => {
+      window.clearInterval(displayInterval);
+      window.clearInterval(recoveryInterval);
+    };
+  }, [timerStatus, library, persistRecoveryNow]);
+
+  // Pause timer automatically when computer sleeps (never on mouse/keyboard inactivity)
+  useEffect(() => {
+    return window.guitarToolbox.onPowerSuspend((suspendMs) => {
+      const timer = timerEngineRef.current;
+      if (timer.getStatus() === 'running') {
+        timer.pauseForSleep(suspendMs);
+        setTimerStatus('paused');
+        setTimerDisplaySeconds(timer.getTotalActiveSeconds(suspendMs));
+        persistRecoveryNow(library?.libraryPath ?? null);
+      }
+    });
+  }, [library, persistRecoveryNow]);
+
+  const handleRetryPendingPractice = useCallback(async () => {
+    const res = await window.guitarToolbox.flushPendingPractice();
+    setPendingPracticeCount(res.pendingCount);
+    setPendingPracticeError(res.errorMessage ?? null);
+    if (res.flushedCount > 0 && res.practiceRecords) {
+      setLibrary((prev) =>
+        prev
+          ? {
+              ...prev,
+              practiceRecords: res.practiceRecords ?? prev.practiceRecords,
+              lastPractisedBpmBySongId:
+                res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
+              songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
+            }
+          : prev
+      );
+    }
+  }, []);
+
+  // Retry queued practice records every 5 seconds while disconnected
+  useEffect(() => {
+    if (pendingPracticeCount <= 0 || !library) return;
+    const retryTimer = window.setInterval(() => {
+      void handleRetryPendingPractice();
+    }, 5000);
+    return () => window.clearInterval(retryTimer);
+  }, [pendingPracticeCount, library, handleRetryPendingPractice]);
+
+  const applyPracticeSaveResult = useCallback(
+    (res: { status: 'saved' | 'queued'; records: LibraryState['practiceRecords']; pendingCount: number; errorMessage?: string }) => {
+      setPendingPracticeCount(res.pendingCount);
+      setPendingPracticeError(res.status === 'queued' ? (res.errorMessage ?? 'Library folder unreachable.') : null);
+      if (res.status === 'saved') {
+        const songIds = new Set<string>();
+        const lastBpmBySong: Record<string, number> = {};
+        for (const rec of res.records) {
+          if (rec.activity.type === 'song') {
+            const sid = rec.activity.songId;
+            songIds.add(sid);
+            if (!(sid in lastBpmBySong)) {
+              const lastSeg = rec.tempoSegments[rec.tempoSegments.length - 1];
+              if (lastSeg) {
+                lastBpmBySong[sid] = lastSeg.bpm;
+              } else {
+                const cands = [
+                  rec.bestTempos.perfect,
+                  rec.bestTempos.clean,
+                  rec.bestTempos.sloppy,
+                ].filter((v): v is number => typeof v === 'number');
+                if (cands.length > 0) {
+                  lastBpmBySong[sid] = Math.max(...cands);
+                }
+              }
+            }
+          }
+        }
+        setLibrary((prev) =>
+          prev
+            ? {
+                ...prev,
+                practiceRecords: res.records,
+                songIdsWithHistory: Array.from(songIds),
+                lastPractisedBpmBySongId: lastBpmBySong,
+              }
+            : prev
+        );
+      }
+    },
+    []
+  );
+
+  const handleSaveSessionRecords = useCallback(
+    async (inputs: SavePracticeRecordInput[]) => {
+      const res = await window.guitarToolbox.savePracticeRecords(inputs);
+      applyPracticeSaveResult(res);
+      await window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+      setSavePanelDrafts(null);
+    },
+    [applyPracticeSaveResult]
+  );
+
+  const handleDiscardSession = useCallback(() => {
+    setSavePanelDrafts(null);
+    void window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+  }, []);
+
+  const handleCreateManualRecord = useCallback(
+    async (input: SavePracticeRecordInput) => {
+      const res = await window.guitarToolbox.savePracticeRecords([input]);
+      applyPracticeSaveResult(res);
+    },
+    [applyPracticeSaveResult]
+  );
+
+  const handleUpdatePracticeRecord = useCallback(
+    async (input: UpdatePracticeRecordInput) => {
+      const res = await window.guitarToolbox.updatePracticeRecord(input);
+      applyPracticeSaveResult(res);
+    },
+    [applyPracticeSaveResult]
+  );
+
+  const handleDeletePracticeRecord = useCallback(
+    async (recordId: string) => {
+      const res = await window.guitarToolbox.deletePracticeRecord(recordId);
+      applyPracticeSaveResult(res);
+    },
+    [applyPracticeSaveResult]
+  );
+
+  const handleToggleStartTimerWithMetronome = useCallback(async (enabled: boolean) => {
+    setStartTimerWithMetronome(enabled);
+    await window.guitarToolbox.setStartTimerWithMetronome(enabled).catch(() => {});
+  }, []);
+
+  // Keyboard shortcuts: L toggles library, T toggles timer, Space toggles metronome, Up/Down adjusts BPM (±1 / Shift ±5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (editorState || lockPrompt || newerSchemaPrompt || duplicateDocPrompt || deleteConfirmSong) {
+      if (
+        editorState ||
+        lockPrompt ||
+        newerSchemaPrompt ||
+        duplicateDocPrompt ||
+        deleteConfirmSong ||
+        savePanelDrafts ||
+        recoveryPrompt ||
+        historyOpen
+      ) {
         return;
       }
       if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
         setSidebarOpen((open) => !open);
+        return;
+      }
+      if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        handleToggleTimer();
         return;
       }
       if (e.code === 'Space' || e.key === ' ') {
@@ -379,6 +683,10 @@ export const App: React.FC = () => {
         setMetronomeConfig((prev) => {
           const nextBpm = clampBpm(prev.bpm + delta);
           engineRef.current?.setBpm(nextBpm);
+          metronomeBpmRef.current = nextBpm;
+          if (metronomeRunningRef.current) {
+            timerEngineRef.current.setMetronomeState(true, nextBpm, Date.now());
+          }
           return { ...prev, bpm: nextBpm };
         });
       }
@@ -391,6 +699,10 @@ export const App: React.FC = () => {
     newerSchemaPrompt,
     duplicateDocPrompt,
     deleteConfirmSong,
+    savePanelDrafts,
+    recoveryPrompt,
+    historyOpen,
+    handleToggleTimer,
     handleToggleMetronome,
   ]);
 
@@ -543,7 +855,14 @@ export const App: React.FC = () => {
 
   const isReadOnly = Boolean(library?.readOnlyReason);
   const hasModalOpen = Boolean(
-    editorState || lockPrompt || newerSchemaPrompt || duplicateDocPrompt || deleteConfirmSong
+    editorState ||
+      lockPrompt ||
+      newerSchemaPrompt ||
+      duplicateDocPrompt ||
+      deleteConfirmSong ||
+      savePanelDrafts ||
+      recoveryPrompt ||
+      historyOpen
   );
 
   const handleToggleFullScreen = () => {
@@ -556,6 +875,13 @@ export const App: React.FC = () => {
 
   const handleSelectSection = (sectionId: string) => {
     setSelectedSectionId(sectionId);
+    if (selectedSong && timerEngineRef.current.getStatus() !== 'idle') {
+      timerEngineRef.current.switchActivity(
+        { type: 'song', songId: selectedSong.id, sectionId: sectionId || null },
+        Date.now()
+      );
+      persistRecoveryNow(library?.libraryPath ?? null);
+    }
     if (!selectedSong || !sectionId) return;
     const sec = selectedSong.sections.find((s) => s.id === sectionId);
     const att = selectedSong.attachments[0];
@@ -653,6 +979,13 @@ export const App: React.FC = () => {
                         setSelectedSongId(song.id);
                         setSelectedSectionId('');
                         applySongToMetronome(song, library);
+                        if (timerEngineRef.current.getStatus() !== 'idle') {
+                          timerEngineRef.current.switchActivity(
+                            { type: 'song', songId: song.id, sectionId: null },
+                            Date.now()
+                          );
+                          persistRecoveryNow(library?.libraryPath ?? null);
+                        }
                       }}
                     >
                       <div className="song-item-title-row">
@@ -675,6 +1008,31 @@ export const App: React.FC = () => {
           {library && library.readOnlyReason && (
             <div className="banner" role="alert">
               <strong>Read-only mode:</strong> {library.readOnlyReason}
+            </div>
+          )}
+
+          {library && pendingPracticeCount > 0 && (
+            <div className="banner" role="alert" data-testid="pending-practice-banner">
+              <div className="banner-header">
+                <span>
+                  <strong>
+                    {pendingPracticeCount}{' '}
+                    {pendingPracticeCount === 1
+                      ? 'practice record is'
+                      : 'practice records are'}{' '}
+                    waiting to save
+                  </strong>{' '}
+                  locally because the library folder could not be reached.
+                  {pendingPracticeError ? ` (${pendingPracticeError})` : ''} Retrying automatically…
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void handleRetryPendingPractice()}
+                >
+                  Retry Now
+                </button>
+              </div>
             </div>
           )}
 
@@ -905,7 +1263,60 @@ export const App: React.FC = () => {
             <span className="muted">Section: —</span>
           )}
           <div className="bottom-divider" />
-          <span className="muted">Timer (coming soon)</span>
+          <div className="timer-bar" data-testid="timer-bar">
+            <span
+              className={`timer-display ${timerStatus === 'running' ? 'is-running' : ''} ${
+                timerStatus === 'paused' ? 'is-paused' : ''
+              }`}
+              data-testid="timer-display"
+              title="Practice timer"
+            >
+              {formatDuration(timerDisplaySeconds)}
+            </span>
+            <button
+              type="button"
+              className={`btn btn-sm ${timerStatus === 'running' ? 'btn-active' : ''}`}
+              disabled={!library || isReadOnly}
+              onClick={handleToggleTimer}
+              data-testid="timer-toggle"
+              title="Start or pause timer (T)"
+            >
+              {timerStatus === 'running' ? 'Pause' : timerStatus === 'paused' ? 'Resume' : 'Timer'}
+            </button>
+            {timerStatus !== 'idle' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={handleStopTimer}
+                data-testid="timer-stop"
+                title="Stop timer and open save panel"
+              >
+                Stop
+              </button>
+            )}
+            <label
+              className="checkbox-label"
+              style={{ fontSize: 11, color: 'var(--text-muted)' }}
+              title="Automatically start timer when metronome starts"
+            >
+              <input
+                type="checkbox"
+                checked={startTimerWithMetronome}
+                onChange={(e) => void handleToggleStartTimerWithMetronome(e.target.checked)}
+              />
+              Auto
+            </label>
+            {library && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setHistoryOpen(true)}
+                data-testid="history-open"
+              >
+                History ({library.practiceRecords.length})
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="bottom-bar-group">
@@ -1077,6 +1488,100 @@ export const App: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {recoveryPrompt && library && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Recover unsaved practice session"
+          data-testid="recovery-prompt-modal"
+        >
+          <div className="modal modal-sm">
+            <div className="modal-header">
+              <h2>Recover Unsaved Practice Session?</h2>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0 }}>
+                An unsaved practice session was found from{' '}
+                <strong>{new Date(recoveryPrompt.savedAt).toLocaleString()}</strong>.
+              </p>
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+                You can review and save it now, or discard it permanently.
+              </p>
+            </div>
+            <div className="modal-footer">
+              {confirmDiscardRecovery ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={() => {
+                      setRecoveryPrompt(null);
+                      setConfirmDiscardRecovery(false);
+                      void window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+                    }}
+                  >
+                    Confirm Discard
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setConfirmDiscardRecovery(false)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setConfirmDiscardRecovery(true)}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      const drafts = extractDraftsFromRecovery(recoveryPrompt);
+                      setRecoveryPrompt(null);
+                      setConfirmDiscardRecovery(false);
+                      setSavePanelDrafts({ drafts, isRecovery: true });
+                    }}
+                  >
+                    Recover Session
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {savePanelDrafts && library && (
+        <PracticeSaveModal
+          drafts={savePanelDrafts.drafts}
+          songs={library.songs}
+          fallbackBpm={metronomeConfig.bpm}
+          isRecovery={savePanelDrafts.isRecovery}
+          onSave={handleSaveSessionRecords}
+          onDiscardAll={handleDiscardSession}
+        />
+      )}
+
+      {historyOpen && library && (
+        <PracticeHistoryModal
+          records={library.practiceRecords}
+          songs={library.songs}
+          isReadOnly={isReadOnly}
+          onCreateManual={handleCreateManualRecord}
+          onUpdateRecord={handleUpdatePracticeRecord}
+          onDeleteRecord={handleDeletePracticeRecord}
+          onClose={() => setHistoryOpen(false)}
+        />
       )}
     </div>
   );

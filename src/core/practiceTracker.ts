@@ -1,0 +1,424 @@
+import { clampBpm } from './metronome';
+import type { PracticeRecord } from './schemas';
+
+export type PracticeActivity = PracticeRecord['activity'];
+
+export interface TempoSegment {
+  bpm: number;
+  seconds: number;
+}
+
+export interface BestTempos {
+  perfect: number | null;
+  clean: number | null;
+  sloppy: number | null;
+}
+
+export interface PracticeDraftRecord {
+  id: string;
+  groupId: string;
+  activity: PracticeActivity;
+  startedAt: string;
+  localDate: string;
+  activeMs: number;
+  tempoMsByBpm: Record<string, number>;
+  tempoOrder: number[];
+}
+
+export interface RecoverySnapshot {
+  schemaVersion: 1;
+  libraryPath: string;
+  savedAt: string;
+  groupId: string;
+  completedDrafts: PracticeDraftRecord[];
+  currentDraft: PracticeDraftRecord | null;
+}
+
+export interface FinalizedDraft {
+  id: string;
+  groupId: string;
+  activity: PracticeActivity;
+  startedAt: string;
+  localDate: string;
+  activeSeconds: number;
+  tempoSegments: TempoSegment[];
+}
+
+export type TimerStatus = 'idle' | 'running' | 'paused';
+
+export function formatLocalDate(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getMonthKeyFromLocalDate(localDate: string): string {
+  return localDate.slice(0, 7);
+}
+
+export function activitiesEqual(a: PracticeActivity, b: PracticeActivity): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type === 'song' && b.type === 'song') {
+    return a.songId === b.songId && a.sectionId === b.sectionId;
+  }
+  if (a.type === 'exercise' && b.type === 'exercise') {
+    return a.name === b.name;
+  }
+  return false;
+}
+
+export function draftToTempoSegments(draft: PracticeDraftRecord): TempoSegment[] {
+  const segments: TempoSegment[] = [];
+  for (const bpm of draft.tempoOrder) {
+    const ms = draft.tempoMsByBpm[String(bpm)] ?? 0;
+    const seconds = Math.round(ms / 1000);
+    if (seconds > 0) {
+      segments.push({ bpm: clampBpm(bpm), seconds });
+    }
+  }
+  return segments;
+}
+
+export function finalizeDraft(draft: PracticeDraftRecord): FinalizedDraft {
+  const activeSeconds = Math.max(0, Math.round(draft.activeMs / 1000));
+  const tempoSegments = draftToTempoSegments(draft);
+  return {
+    id: draft.id,
+    groupId: draft.groupId,
+    activity: draft.activity,
+    startedAt: draft.startedAt,
+    localDate: draft.localDate,
+    activeSeconds,
+    tempoSegments,
+  };
+}
+
+export function getHighestTempoUsed(segments: readonly TempoSegment[]): number | null {
+  if (segments.length === 0) return null;
+  let max = segments[0]!.bpm;
+  for (let i = 1; i < segments.length; i += 1) {
+    const bpm = segments[i]!.bpm;
+    if (bpm > max) max = bpm;
+  }
+  return max;
+}
+
+/**
+ * Merges append-only practice records across devices:
+ * highest revision wins, then latest updatedAt. Deleted records are excluded
+ * unless includeDeleted is true.
+ */
+export function mergePracticeRecords(
+  records: readonly PracticeRecord[],
+  options?: { includeDeleted?: boolean }
+): PracticeRecord[] {
+  const latestById = new Map<string, PracticeRecord>();
+  for (const rec of records) {
+    const prev = latestById.get(rec.id);
+    if (
+      !prev ||
+      rec.revision > prev.revision ||
+      (rec.revision === prev.revision && rec.updatedAt > prev.updatedAt)
+    ) {
+      latestById.set(rec.id, rec);
+    }
+  }
+
+  const merged: PracticeRecord[] = [];
+  for (const rec of latestById.values()) {
+    if (options?.includeDeleted || !rec.deleted) {
+      merged.push(rec);
+    }
+  }
+
+  merged.sort((a, b) => {
+    if (a.startedAt !== b.startedAt) return b.startedAt.localeCompare(a.startedAt);
+    return b.updatedAt.localeCompare(a.updatedAt);
+  });
+  return merged;
+}
+
+export function formatDuration(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.round(totalSeconds));
+  const hours = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = clamped % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+/**
+ * Parses duration strings such as "15:00", "1:05:30", or plain seconds ("90").
+ * Returns null if invalid.
+ */
+export function parseDurationInput(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) {
+    return Number.parseInt(trimmed, 10);
+  }
+  const parts = trimmed.split(':');
+  if (parts.length === 2) {
+    const mins = Number.parseInt(parts[0] ?? '', 10);
+    const secs = Number.parseInt(parts[1] ?? '', 10);
+    if (
+      Number.isInteger(mins) &&
+      Number.isInteger(secs) &&
+      mins >= 0 &&
+      secs >= 0 &&
+      secs < 60
+    ) {
+      return mins * 60 + secs;
+    }
+    return null;
+  }
+  if (parts.length === 3) {
+    const hours = Number.parseInt(parts[0] ?? '', 10);
+    const mins = Number.parseInt(parts[1] ?? '', 10);
+    const secs = Number.parseInt(parts[2] ?? '', 10);
+    if (
+      Number.isInteger(hours) &&
+      Number.isInteger(mins) &&
+      Number.isInteger(secs) &&
+      hours >= 0 &&
+      mins >= 0 &&
+      mins < 60 &&
+      secs >= 0 &&
+      secs < 60
+    ) {
+      return hours * 3600 + mins * 60 + secs;
+    }
+    return null;
+  }
+  return null;
+}
+
+export function extractDraftsFromRecovery(snapshot: RecoverySnapshot): FinalizedDraft[] {
+  const drafts: PracticeDraftRecord[] = [...snapshot.completedDrafts];
+  if (snapshot.currentDraft) {
+    drafts.push(snapshot.currentDraft);
+  }
+  return drafts.map(finalizeDraft);
+}
+
+let fallbackIdCounter = 0;
+function defaultIdGenerator(): string {
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  fallbackIdCounter += 1;
+  return `rec-${Date.now()}-${fallbackIdCounter}`;
+}
+
+function cloneDraft(d: PracticeDraftRecord): PracticeDraftRecord {
+  return {
+    ...d,
+    activity: { ...d.activity },
+    tempoMsByBpm: { ...d.tempoMsByBpm },
+    tempoOrder: [...d.tempoOrder],
+  };
+}
+
+/**
+ * Deterministic practice timer engine.
+ * Tracks active elapsed time, automatic per-tempo segments (including count-in
+ * and muted bars while metronome runs), mid-session song/section switches within
+ * a single groupId, sleep pauses, and recovery snapshots.
+ */
+export class PracticeTimerEngine {
+  private status: TimerStatus = 'idle';
+  private groupId: string | null = null;
+  private completedDrafts: PracticeDraftRecord[] = [];
+  private currentDraft: PracticeDraftRecord | null = null;
+  private lastTickMs: number | null = null;
+  private currentMetronomeBpm: number | null = null;
+  private readonly makeId: () => string;
+
+  constructor(idGenerator: () => string = defaultIdGenerator) {
+    this.makeId = idGenerator;
+  }
+
+  getStatus(): TimerStatus {
+    return this.status;
+  }
+
+  getGroupId(): string | null {
+    return this.groupId;
+  }
+
+  getCurrentDraft(): PracticeDraftRecord | null {
+    return this.currentDraft ? cloneDraft(this.currentDraft) : null;
+  }
+
+  getCompletedDrafts(): PracticeDraftRecord[] {
+    return this.completedDrafts.map(cloneDraft);
+  }
+
+  getTotalActiveSeconds(nowMs: number): number {
+    let totalMs = 0;
+    for (const d of this.completedDrafts) {
+      totalMs += d.activeMs;
+    }
+    if (this.currentDraft) {
+      totalMs += this.currentDraft.activeMs;
+      if (this.status === 'running' && this.lastTickMs !== null) {
+        totalMs += Math.max(0, nowMs - this.lastTickMs);
+      }
+    }
+    return Math.floor(totalMs / 1000);
+  }
+
+  getCurrentDraftSeconds(nowMs: number): number {
+    if (!this.currentDraft) return 0;
+    let ms = this.currentDraft.activeMs;
+    if (this.status === 'running' && this.lastTickMs !== null) {
+      ms += Math.max(0, nowMs - this.lastTickMs);
+    }
+    return Math.floor(ms / 1000);
+  }
+
+  start(activity: PracticeActivity, nowMs: number, metronomeBpm: number | null): void {
+    const normalizedBpm = metronomeBpm !== null ? clampBpm(metronomeBpm) : null;
+
+    if (this.status === 'running') {
+      this.tick(nowMs);
+      this.currentMetronomeBpm = normalizedBpm;
+      return;
+    }
+
+    if (this.status === 'paused' && this.currentDraft) {
+      this.status = 'running';
+      this.lastTickMs = nowMs;
+      this.currentMetronomeBpm = normalizedBpm;
+      return;
+    }
+
+    const groupId = this.makeId();
+    const nowDate = new Date(nowMs);
+    this.groupId = groupId;
+    this.completedDrafts = [];
+    this.currentDraft = {
+      id: this.makeId(),
+      groupId,
+      activity: { ...activity },
+      startedAt: nowDate.toISOString(),
+      localDate: formatLocalDate(nowDate),
+      activeMs: 0,
+      tempoMsByBpm: {},
+      tempoOrder: [],
+    };
+    this.status = 'running';
+    this.lastTickMs = nowMs;
+    this.currentMetronomeBpm = normalizedBpm;
+  }
+
+  tick(nowMs: number): void {
+    if (this.status !== 'running' || !this.currentDraft || this.lastTickMs === null) {
+      return;
+    }
+    const deltaMs = Math.max(0, nowMs - this.lastTickMs);
+    this.lastTickMs = nowMs;
+    if (deltaMs === 0) return;
+
+    this.currentDraft.activeMs += deltaMs;
+    if (this.currentMetronomeBpm !== null) {
+      const bpm = this.currentMetronomeBpm;
+      const key = String(bpm);
+      if (!(key in this.currentDraft.tempoMsByBpm)) {
+        this.currentDraft.tempoOrder.push(bpm);
+        this.currentDraft.tempoMsByBpm[key] = 0;
+      }
+      this.currentDraft.tempoMsByBpm[key] = (this.currentDraft.tempoMsByBpm[key] ?? 0) + deltaMs;
+    }
+  }
+
+  setMetronomeState(running: boolean, bpm: number, nowMs: number): void {
+    if (this.status === 'running') {
+      this.tick(nowMs);
+    }
+    this.currentMetronomeBpm = running ? clampBpm(bpm) : null;
+  }
+
+  switchActivity(nextActivity: PracticeActivity, nowMs: number): void {
+    if (this.status === 'idle' || !this.currentDraft || !this.groupId) {
+      return;
+    }
+    if (activitiesEqual(this.currentDraft.activity, nextActivity)) {
+      return;
+    }
+    if (this.status === 'running') {
+      this.tick(nowMs);
+    }
+    if (this.currentDraft.activeMs > 0) {
+      this.completedDrafts.push(this.currentDraft);
+    }
+
+    const nowDate = new Date(nowMs);
+    this.currentDraft = {
+      id: this.makeId(),
+      groupId: this.groupId,
+      activity: { ...nextActivity },
+      startedAt: nowDate.toISOString(),
+      localDate: formatLocalDate(nowDate),
+      activeMs: 0,
+      tempoMsByBpm: {},
+      tempoOrder: [],
+    };
+    if (this.status === 'running') {
+      this.lastTickMs = nowMs;
+    }
+  }
+
+  pause(nowMs: number): void {
+    if (this.status !== 'running') return;
+    this.tick(nowMs);
+    this.status = 'paused';
+    this.lastTickMs = null;
+  }
+
+  /**
+   * Pauses the timer at the exact sleep/suspend timestamp so sleep duration is excluded.
+   */
+  pauseForSleep(suspendMs: number): void {
+    this.pause(suspendMs);
+  }
+
+  stop(nowMs: number): FinalizedDraft[] {
+    if (this.status === 'idle') return [];
+    if (this.status === 'running') {
+      this.tick(nowMs);
+    }
+
+    const allDrafts: PracticeDraftRecord[] = [...this.completedDrafts];
+    if (this.currentDraft) {
+      allDrafts.push(this.currentDraft);
+    }
+
+    this.status = 'idle';
+    this.groupId = null;
+    this.completedDrafts = [];
+    this.currentDraft = null;
+    this.lastTickMs = null;
+    this.currentMetronomeBpm = null;
+
+    return allDrafts.map(finalizeDraft);
+  }
+
+  exportRecoverySnapshot(libraryPath: string, nowMs: number): RecoverySnapshot | null {
+    if (this.status === 'idle' || !this.groupId) return null;
+    if (this.status === 'running') {
+      this.tick(nowMs);
+    }
+    return {
+      schemaVersion: 1,
+      libraryPath,
+      savedAt: new Date(nowMs).toISOString(),
+      groupId: this.groupId,
+      completedDrafts: this.completedDrafts.map(cloneDraft),
+      currentDraft: this.currentDraft ? cloneDraft(this.currentDraft) : null,
+    };
+  }
+}

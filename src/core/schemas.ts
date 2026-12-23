@@ -190,11 +190,32 @@ export const SongViewStateSchema = z.object({
 });
 export type StoredSongViewState = z.infer<typeof SongViewStateSchema>;
 
+export const PracticeDraftRecordSchema = z.object({
+  id: z.string().min(1),
+  groupId: z.string().min(1),
+  activity: PracticeActivitySchema,
+  startedAt: z.string().datetime(),
+  localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  activeMs: z.number().min(0),
+  tempoMsByBpm: z.record(z.string(), z.number().min(0)),
+  tempoOrder: z.array(z.number().int().min(20).max(300)),
+});
+
+export const RecoverySnapshotSchema = z.object({
+  schemaVersion: z.literal(1),
+  libraryPath: z.string().min(1),
+  savedAt: z.string().datetime(),
+  groupId: z.string().min(1),
+  completedDrafts: z.array(PracticeDraftRecordSchema),
+  currentDraft: PracticeDraftRecordSchema.nullable(),
+});
+
 export const LocalConfigSchema = z.object({
   deviceId: z.string().min(1),
   libraryPath: z.string().min(1).nullable().default(null),
   theme: z.enum(['light', 'dark']).default('light'),
   volume: z.number().min(0).max(1).default(0.8),
+  startTimerWithMetronome: z.boolean().default(false),
   windowBounds: WindowBoundsSchema.optional(),
   songViewState: z.record(z.string(), SongViewStateSchema).default({}),
 });

@@ -5,6 +5,7 @@ import type {
   LibraryMeta,
   LibrarySettings,
   MetronomePreset,
+  PracticeRecord,
   SongRecord,
   StoredSongViewState,
 } from './schemas';
@@ -16,11 +17,13 @@ import {
   MetronomeSubdivisionSchema,
   MutedBarsConfigSchema,
   PdfAttachmentSchema,
+  PracticeActivitySchema,
   SectionSchema,
   SongKeySchema,
   SpeedTrainerConfigSchema,
   TimeSignatureSchema,
 } from './schemas';
+import type { RecoverySnapshot } from './practiceTracker';
 
 export interface DamagedFileReport {
   relativePath: string;
@@ -37,6 +40,7 @@ export interface LibraryState {
   readOnlyReason: string | null;
   songIdsWithHistory: string[];
   lastPractisedBpmBySongId: Record<string, number>;
+  practiceRecords: PracticeRecord[];
 }
 
 export type OpenLibraryResult =
@@ -88,17 +92,66 @@ export const SaveMetronomePresetInputSchema = z.object({
 });
 export type SaveMetronomePresetInput = z.infer<typeof SaveMetronomePresetInputSchema>;
 
+export const BestTemposInputSchema = z.object({
+  perfect: z.number().int().min(20).max(300).nullable(),
+  clean: z.number().int().min(20).max(300).nullable(),
+  sloppy: z.number().int().min(20).max(300).nullable(),
+});
+
+export const TempoSegmentInputSchema = z.object({
+  bpm: z.number().int().min(20).max(300),
+  seconds: z.number().int().min(0),
+});
+
+export const SavePracticeRecordInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  groupId: z.string().min(1).optional(),
+  source: z.enum(['timer', 'manual']),
+  activity: PracticeActivitySchema,
+  startedAt: z.string().datetime(),
+  localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  activeSeconds: z.number().int().min(0),
+  tempoSegments: z.array(TempoSegmentInputSchema),
+  bestTempos: BestTemposInputSchema,
+  comment: z.string().default(''),
+});
+export type SavePracticeRecordInput = z.infer<typeof SavePracticeRecordInputSchema>;
+
+export const UpdatePracticeRecordInputSchema = SavePracticeRecordInputSchema.extend({
+  id: z.string().min(1),
+  groupId: z.string().min(1),
+});
+export type UpdatePracticeRecordInput = z.infer<typeof UpdatePracticeRecordInputSchema>;
+
+export interface SavePracticeRecordsResult {
+  status: 'saved' | 'queued';
+  records: PracticeRecord[];
+  pendingCount: number;
+  errorMessage?: string;
+}
+
+export interface FlushPendingPracticeResult {
+  flushedCount: number;
+  pendingCount: number;
+  practiceRecords?: PracticeRecord[];
+  lastPractisedBpmBySongId?: Record<string, number>;
+  songIdsWithHistory?: string[];
+  errorMessage?: string;
+}
+
 export interface AppConfigSnapshot {
   deviceId: string;
   libraryPath: string | null;
   theme: 'light' | 'dark';
   volume: number;
+  startTimerWithMetronome: boolean;
 }
 
 export interface GuitarToolboxApi {
   getAppConfig: () => Promise<AppConfigSnapshot>;
   setTheme: (theme: 'light' | 'dark') => Promise<AppConfigSnapshot>;
   setVolume: (volume: number) => Promise<AppConfigSnapshot>;
+  setStartTimerWithMetronome: (enabled: boolean) => Promise<AppConfigSnapshot>;
   chooseLibraryFolder: () => Promise<string | null>;
   openLibrary: (libraryPath: string, options?: { force?: boolean }) => Promise<OpenLibraryResult>;
   reloadLibrary: () => Promise<OpenLibraryResult>;
@@ -113,6 +166,7 @@ export interface GuitarToolboxApi {
   isFullScreen: () => Promise<boolean>;
   setFullScreen: (enabled: boolean) => Promise<boolean>;
   onFullScreenChange: (listener: (isFullScreen: boolean) => void) => () => void;
+  onPowerSuspend: (listener: (suspendMs: number) => void) => () => void;
   createSong: (input: CreateSongInput) => Promise<SongRecord>;
   updateSong: (input: UpdateSongInput) => Promise<SongRecord>;
   setSongArchived: (songId: string, archived: boolean) => Promise<SongRecord>;
@@ -120,4 +174,13 @@ export interface GuitarToolboxApi {
   saveMetronomePreset: (input: SaveMetronomePresetInput) => Promise<MetronomePreset[]>;
   renameMetronomePreset: (presetId: string, name: string) => Promise<MetronomePreset[]>;
   deleteMetronomePreset: (presetId: string) => Promise<MetronomePreset[]>;
+  savePracticeRecords: (inputs: SavePracticeRecordInput[]) => Promise<SavePracticeRecordsResult>;
+  updatePracticeRecord: (input: UpdatePracticeRecordInput) => Promise<SavePracticeRecordsResult>;
+  deletePracticeRecord: (recordId: string) => Promise<SavePracticeRecordsResult>;
+  getPendingPracticeCount: () => Promise<number>;
+  flushPendingPractice: () => Promise<FlushPendingPracticeResult>;
+  loadRecoverySnapshot: () => Promise<RecoverySnapshot | null>;
+  saveRecoverySnapshot: (snapshot: RecoverySnapshot) => Promise<void>;
+  clearRecoverySnapshot: () => Promise<void>;
+  simulatePowerSuspend?: (suspendMs?: number) => Promise<void>;
 }

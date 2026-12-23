@@ -1,15 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, session } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   CreateSongInputSchema,
   SaveMetronomePresetInputSchema,
+  SavePracticeRecordInputSchema,
+  UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
 } from '../core/ipc';
-import { SongViewStateSchema } from '../core/schemas';
+import { RecoverySnapshotSchema, SongViewStateSchema, type PracticeRecord } from '../core/schemas';
 import { LibraryStore } from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
+import { LocalPracticeStore } from './storage/localPracticeStore';
 
 // Allow tests to isolate userData cleanly without touching real app data
 if (process.env.GUITAR_TOOLBOX_USER_DATA) {
@@ -18,6 +21,7 @@ if (process.env.GUITAR_TOOLBOX_USER_DATA) {
 
 let mainWindow: BrowserWindow | null = null;
 let configStore: LocalConfigStore | null = null;
+let practiceStore: LocalPracticeStore | null = null;
 let libraryStore: LibraryStore | null = null;
 let isCleaningUp = false;
 
@@ -97,6 +101,13 @@ function getConfigStore(): LocalConfigStore {
     configStore = new LocalConfigStore(app.getPath('userData'));
   }
   return configStore;
+}
+
+function getPracticeStore(): LocalPracticeStore {
+  if (!practiceStore) {
+    practiceStore = new LocalPracticeStore(app.getPath('userData'));
+  }
+  return practiceStore;
 }
 
 async function getLibraryStore(): Promise<LibraryStore> {
@@ -201,6 +212,7 @@ function registerIpcHandlers(): void {
       libraryPath: cfg.libraryPath,
       theme: cfg.theme,
       volume: cfg.volume,
+      startTimerWithMetronome: cfg.startTimerWithMetronome,
     };
   });
 
@@ -212,6 +224,7 @@ function registerIpcHandlers(): void {
       libraryPath: updated.libraryPath,
       theme: updated.theme,
       volume: updated.volume,
+      startTimerWithMetronome: updated.startTimerWithMetronome,
     };
   });
 
@@ -223,6 +236,22 @@ function registerIpcHandlers(): void {
       libraryPath: updated.libraryPath,
       theme: updated.theme,
       volume: updated.volume,
+      startTimerWithMetronome: updated.startTimerWithMetronome,
+    };
+  });
+
+  ipcMain.handle('app:setStartTimerWithMetronome', async (_event, rawEnabled: unknown) => {
+    const enabled = z.boolean().parse(rawEnabled);
+    const updated = await getConfigStore().update((curr) => ({
+      ...curr,
+      startTimerWithMetronome: enabled,
+    }));
+    return {
+      deviceId: updated.deviceId,
+      libraryPath: updated.libraryPath,
+      theme: updated.theme,
+      volume: updated.volume,
+      startTimerWithMetronome: updated.startTimerWithMetronome,
     };
   });
 
@@ -401,6 +430,123 @@ function registerIpcHandlers(): void {
     const store = await getLibraryStore();
     return store.deleteMetronomePreset(presetId);
   });
+
+  async function saveOrQueuePracticeRecords(records: PracticeRecord[]) {
+    const store = await getLibraryStore();
+    const state = store.getState();
+    if (!state) {
+      throw new Error('No library is currently open.');
+    }
+    const localPractice = getPracticeStore();
+    try {
+      const merged = await store.appendPracticeRecords(records);
+      const pendingCount = await localPractice.getPendingCount(state.libraryPath);
+      return {
+        status: 'saved' as const,
+        records: merged,
+        pendingCount,
+      };
+    } catch (err) {
+      const pendingCount = await localPractice.enqueuePending(state.libraryPath, records);
+      return {
+        status: 'queued' as const,
+        records: state.practiceRecords,
+        pendingCount,
+        errorMessage:
+          err instanceof Error ? err.message : 'Could not reach the library folder to save.',
+      };
+    }
+  }
+
+  ipcMain.handle('practice:saveRecords', async (_event, rawInputs: unknown) => {
+    const inputs = z.array(SavePracticeRecordInputSchema).min(1).parse(rawInputs);
+    const store = await getLibraryStore();
+    const records = store.buildNewPracticeRecords(inputs);
+    return saveOrQueuePracticeRecords(records);
+  });
+
+  ipcMain.handle('practice:updateRecord', async (_event, rawInput: unknown) => {
+    const input = UpdatePracticeRecordInputSchema.parse(rawInput);
+    const store = await getLibraryStore();
+    const record = store.buildUpdatedPracticeRecord(input);
+    return saveOrQueuePracticeRecords([record]);
+  });
+
+  ipcMain.handle('practice:deleteRecord', async (_event, rawRecordId: unknown) => {
+    const recordId = z.string().min(1).parse(rawRecordId);
+    const store = await getLibraryStore();
+    const record = store.buildDeletedPracticeRecord(recordId);
+    return saveOrQueuePracticeRecords([record]);
+  });
+
+  ipcMain.handle('practice:getPendingCount', async () => {
+    const store = await getLibraryStore();
+    const libraryPath = store.getState()?.libraryPath;
+    if (!libraryPath) return 0;
+    return getPracticeStore().getPendingCount(libraryPath);
+  });
+
+  ipcMain.handle('practice:flushPending', async () => {
+    const store = await getLibraryStore();
+    const state = store.getState();
+    if (!state) {
+      return { flushedCount: 0, pendingCount: 0 };
+    }
+    const localPractice = getPracticeStore();
+    const allPending = await localPractice.loadPendingEntries();
+    const matching = allPending.filter(
+      (e) => path.resolve(e.libraryPath) === path.resolve(state.libraryPath)
+    );
+    if (matching.length === 0) {
+      return { flushedCount: 0, pendingCount: 0 };
+    }
+
+    try {
+      const records = matching.map((e) => e.record);
+      const merged = await store.appendPracticeRecords(records);
+      const writtenKeys = new Set(records.map((r) => `${r.id}::${r.revision}`));
+      await localPractice.removePending(state.libraryPath, writtenKeys);
+      const remaining = await localPractice.getPendingCount(state.libraryPath);
+      const updatedState = store.getState();
+      return {
+        flushedCount: records.length,
+        pendingCount: remaining,
+        practiceRecords: merged,
+        lastPractisedBpmBySongId: updatedState?.lastPractisedBpmBySongId ?? {},
+        songIdsWithHistory: updatedState?.songIdsWithHistory ?? [],
+      };
+    } catch (err) {
+      return {
+        flushedCount: 0,
+        pendingCount: matching.length,
+        errorMessage:
+          err instanceof Error ? err.message : 'Library folder is still unreachable.',
+      };
+    }
+  });
+
+  ipcMain.handle('practice:loadRecovery', async () => {
+    return getPracticeStore().loadRecovery();
+  });
+
+  ipcMain.handle('practice:saveRecovery', async (_event, rawSnapshot: unknown) => {
+    const snapshot = RecoverySnapshotSchema.parse(rawSnapshot);
+    await getPracticeStore().saveRecovery(snapshot);
+  });
+
+  ipcMain.handle('practice:clearRecovery', async () => {
+    await getPracticeStore().clearRecovery();
+  });
+
+  if (isTestIpcEnabled()) {
+    ipcMain.handle('test:simulatePowerSuspend', (_event, rawSuspendMs?: unknown) => {
+      const suspendMs =
+        typeof rawSuspendMs === 'number' && Number.isFinite(rawSuspendMs)
+          ? rawSuspendMs
+          : Date.now();
+      mainWindow?.webContents.send('power:suspend', suspendMs);
+    });
+  }
 }
 
 app.whenReady().then(async () => {
@@ -417,6 +563,10 @@ app.whenReady().then(async () => {
 
   registerIpcHandlers();
   await createWindow();
+
+  powerMonitor.on('suspend', () => {
+    mainWindow?.webContents.send('power:suspend', Date.now());
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

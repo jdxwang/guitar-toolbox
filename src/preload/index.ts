@@ -3,14 +3,19 @@ import type {
   CreateSongInput,
   GuitarToolboxApi,
   SaveMetronomePresetInput,
+  SavePracticeRecordInput,
+  UpdatePracticeRecordInput,
   UpdateSongInput,
 } from '../core/ipc';
+import type { RecoverySnapshot } from '../core/practiceTracker';
 import type { StoredSongViewState } from '../core/schemas';
 
 const api: GuitarToolboxApi = {
   getAppConfig: () => ipcRenderer.invoke('app:getConfig'),
   setTheme: (theme: 'light' | 'dark') => ipcRenderer.invoke('app:setTheme', theme),
   setVolume: (volume: number) => ipcRenderer.invoke('app:setVolume', volume),
+  setStartTimerWithMetronome: (enabled: boolean) =>
+    ipcRenderer.invoke('app:setStartTimerWithMetronome', enabled),
   chooseLibraryFolder: () => ipcRenderer.invoke('library:chooseFolder'),
   openLibrary: (libraryPath: string, options?: { force?: boolean }) =>
     ipcRenderer.invoke('library:open', libraryPath, options),
@@ -21,6 +26,8 @@ const api: GuitarToolboxApi = {
     ? {
         importPdfFromPath: (sourceFilePath: string) =>
           ipcRenderer.invoke('library:importPdfFromPath', sourceFilePath),
+        simulatePowerSuspend: (suspendMs?: number) =>
+          ipcRenderer.invoke('test:simulatePowerSuspend', suspendMs),
       }
     : {}),
   readDocumentPdfBytes: (documentId: string) =>
@@ -41,6 +48,13 @@ const api: GuitarToolboxApi = {
       ipcRenderer.removeListener('window:fullScreenChanged', handler);
     };
   },
+  onPowerSuspend: (listener: (suspendMs: number) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: number) => listener(value);
+    ipcRenderer.on('power:suspend', handler);
+    return () => {
+      ipcRenderer.removeListener('power:suspend', handler);
+    };
+  },
   createSong: (input: CreateSongInput) => ipcRenderer.invoke('song:create', input),
   updateSong: (input: UpdateSongInput) => ipcRenderer.invoke('song:update', input),
   setSongArchived: (songId: string, archived: boolean) =>
@@ -52,6 +66,18 @@ const api: GuitarToolboxApi = {
     ipcRenderer.invoke('metronome:renamePreset', presetId, name),
   deleteMetronomePreset: (presetId: string) =>
     ipcRenderer.invoke('metronome:deletePreset', presetId),
+  savePracticeRecords: (inputs: SavePracticeRecordInput[]) =>
+    ipcRenderer.invoke('practice:saveRecords', inputs),
+  updatePracticeRecord: (input: UpdatePracticeRecordInput) =>
+    ipcRenderer.invoke('practice:updateRecord', input),
+  deletePracticeRecord: (recordId: string) =>
+    ipcRenderer.invoke('practice:deleteRecord', recordId),
+  getPendingPracticeCount: () => ipcRenderer.invoke('practice:getPendingCount'),
+  flushPendingPractice: () => ipcRenderer.invoke('practice:flushPending'),
+  loadRecoverySnapshot: () => ipcRenderer.invoke('practice:loadRecovery'),
+  saveRecoverySnapshot: (snapshot: RecoverySnapshot) =>
+    ipcRenderer.invoke('practice:saveRecovery', snapshot),
+  clearRecoverySnapshot: () => ipcRenderer.invoke('practice:clearRecovery'),
 };
 
 contextBridge.exposeInMainWorld('guitarToolbox', api);
