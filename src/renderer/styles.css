@@ -105,9 +105,25 @@ textarea {
 }
 
 .sidebar-title {
+  flex: 1;
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+}
+
+.btn.btn-library {
+  flex-shrink: 0;
+  padding: 4px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.btn.btn-library:hover:not(:disabled) {
+  background: var(--surface-alt);
+}
+
+.main-top-left {
+  padding: 10px 12px 0;
 }
 
 .btn.btn-add-song {
