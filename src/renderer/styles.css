@@ -140,26 +140,56 @@ textarea {
   gap: 4px;
 }
 
+.song-row {
+  display: flex;
+  align-items: center;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+
+.song-row:hover,
+.song-row:has(:popover-open) {
+  background: var(--surface-alt);
+}
+
+.song-row.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.btn.btn-song-actions {
+  padding: 4px 6px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.song-row:hover .btn-song-actions,
+.btn-song-actions:focus-visible,
+.btn-song-actions:has(+ :popover-open) {
+  opacity: 1;
+}
+
+.song-row .btn-song-actions:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
 .song-item {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: left;
   background: transparent;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 6px;
   padding: 8px 10px;
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 2px;
-}
-
-.song-item:hover {
-  background: var(--surface-alt);
-}
-
-.song-item.selected {
-  background: var(--accent-soft);
-  border-color: var(--accent);
 }
 
 .song-item-title-row {

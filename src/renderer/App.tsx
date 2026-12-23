@@ -48,7 +48,7 @@ import {
   FretboardDrawer,
   type FretboardExploreState,
 } from './components/FretboardDrawer';
-import { ActionMenu } from './components/ActionMenu';
+import { ActionMenu, openActionMenuOnRightClick } from './components/ActionMenu';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomeSettingsPanel } from './components/MetronomeSettingsPanel';
 import { PdfReader } from './components/PdfReader';
@@ -1075,6 +1075,22 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRequestDelete = (song: SongRecord) => {
+    // Unsaved practice time would be left pointing at a song that no longer exists
+    const timer = timerEngineRef.current;
+    const isInSession = [timer.getCurrentDraft(), ...timer.getCompletedDrafts()].some(
+      (draft) => draft?.activity.type === 'song' && draft.activity.songId === song.id
+    );
+    if (isInSession) {
+      setActionError(
+        'Stop the timer and save or discard this session before deleting this song.'
+      );
+      return;
+    }
+    setActionError(null);
+    setDeleteConfirmSong(song);
+  };
+
   const handleConfirmDelete = async () => {
     if (!deleteConfirmSong) return;
     setActionError(null);
@@ -1223,34 +1239,69 @@ export const App: React.FC = () => {
                 visibleSongs.map((song) => {
                   const att = song.attachments[0];
                   const pageCount = att ? att.endPage - att.startPage + 1 : 0;
+                  const titleId = `song-title-${song.id}`;
+                  const hasHistory = library.songIdsWithHistory.includes(song.id);
                   return (
-                    <button
+                    <div
                       key={song.id}
-                      type="button"
-                      className={`song-item ${selectedSongId === song.id ? 'selected' : ''}`}
-                      onClick={() => {
-                        setSelectedSongId(song.id);
-                        setSelectedSectionId('');
-                        applySongToMetronome(song, library);
-                        applySongToFretboard(song);
-                        if (timerEngineRef.current.getStatus() !== 'idle') {
-                          timerEngineRef.current.switchActivity(
-                            { type: 'song', songId: song.id, sectionId: null },
-                            Date.now()
-                          );
-                          persistRecoveryNow(library?.libraryPath ?? null);
-                        }
-                      }}
+                      className={`song-row ${selectedSongId === song.id ? 'selected' : ''}`}
+                      onContextMenu={openActionMenuOnRightClick}
                     >
-                      <div className="song-item-title-row">
-                        <span className="song-item-title">{song.title}</span>
-                        {song.archived && <span className="badge badge-archived">Archived</span>}
-                      </div>
-                      <span className="song-item-meta">
-                        {song.artist ? `${song.artist} · ` : ''}
-                        {att ? `pp. ${att.startPage}–${att.endPage} (${pageCount}p)` : ''}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        className="song-item"
+                        onClick={() => {
+                          setSelectedSongId(song.id);
+                          setSelectedSectionId('');
+                          applySongToMetronome(song, library);
+                          applySongToFretboard(song);
+                          if (timerEngineRef.current.getStatus() !== 'idle') {
+                            timerEngineRef.current.switchActivity(
+                              { type: 'song', songId: song.id, sectionId: null },
+                              Date.now()
+                            );
+                            persistRecoveryNow(library?.libraryPath ?? null);
+                          }
+                        }}
+                      >
+                        <div className="song-item-title-row">
+                          <span id={titleId} className="song-item-title">{song.title}</span>
+                          {song.archived && <span className="badge badge-archived">Archived</span>}
+                        </div>
+                        <span className="song-item-meta">
+                          {song.artist ? `${song.artist} · ` : ''}
+                          {att ? `pp. ${att.startPage}–${att.endPage} (${pageCount}p)` : ''}
+                        </span>
+                      </button>
+                      <ActionMenu
+                        label="Song actions"
+                        describedBy={titleId}
+                        className="btn btn-sm btn-song-actions"
+                        items={[
+                          {
+                            label: 'Edit',
+                            disabled: isReadOnly,
+                            onSelect: () => setEditorState({ mode: 'edit', song }),
+                          },
+                          {
+                            label: song.archived ? 'Unarchive' : 'Archive',
+                            disabled: isReadOnly,
+                            onSelect: () => void handleToggleArchive(song),
+                          },
+                          {
+                            label: 'Delete',
+                            danger: true,
+                            disabled: isReadOnly || hasHistory,
+                            title: hasHistory
+                              ? 'Songs with practice history cannot be permanently deleted; archive instead.'
+                              : 'Permanently delete this song',
+                            onSelect: () => handleRequestDelete(song),
+                          },
+                        ]}
+                      >
+                        ⋯
+                      </ActionMenu>
+                    </div>
                   );
                 })
               )}
@@ -1437,7 +1488,7 @@ export const App: React.FC = () => {
               onToggleFullScreen={handleToggleFullScreen}
               onEditSong={() => setEditorState({ mode: 'edit', song: selectedSong })}
               onToggleArchive={() => void handleToggleArchive(selectedSong)}
-              onRequestDelete={() => setDeleteConfirmSong(selectedSong)}
+              onRequestDelete={() => handleRequestDelete(selectedSong)}
             />
           ) : (
             <div className="main-scroll">
