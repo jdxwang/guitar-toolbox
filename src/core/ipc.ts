@@ -5,6 +5,7 @@ import type {
   LibraryMeta,
   LibrarySettings,
   SongRecord,
+  StoredSongViewState,
 } from './schemas';
 import { PdfAttachmentSchema, SectionSchema, SongKeySchema, TimeSignatureSchema } from './schemas';
 
@@ -72,6 +73,13 @@ export interface GuitarToolboxApi {
   pickAndImportPdf: () => Promise<ImportPdfResult>;
   importPdfFromPath: (sourceFilePath: string) => Promise<ImportPdfResult>;
   readDocumentPdfBytes: (documentId: string) => Promise<Uint8Array>;
+  getDocumentPdfInfo: (documentId: string) => Promise<{ fileSize: number }>;
+  readDocumentPdfRange: (documentId: string, start: number, end: number) => Promise<Uint8Array>;
+  getSongViewState: (songId: string) => Promise<StoredSongViewState | null>;
+  saveSongViewState: (songId: string, state: StoredSongViewState) => Promise<void>;
+  isFullScreen: () => Promise<boolean>;
+  setFullScreen: (enabled: boolean) => Promise<boolean>;
+  onFullScreenChange: (listener: (isFullScreen: boolean) => void) => () => void;
   createSong: (input: CreateSongInput) => Promise<SongRecord>;
   updateSong: (input: UpdateSongInput) => Promise<SongRecord>;
   setSongArchived: (songId: string, archived: boolean) => Promise<SongRecord>;

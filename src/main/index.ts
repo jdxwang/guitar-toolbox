@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import path from 'node:path';
 import { z } from 'zod';
 import { CreateSongInputSchema, UpdateSongInputSchema } from '../core/ipc';
+import { SongViewStateSchema } from '../core/schemas';
 import { LibraryStore } from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
 
@@ -82,6 +83,14 @@ async function createWindow(): Promise<void> {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('window:fullScreenChanged', true);
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('window:fullScreenChanged', false);
   });
 
   // Disallow remote navigation and popups
@@ -208,6 +217,52 @@ function registerIpcHandlers(): void {
     const docId = z.string().min(1).parse(rawDocId);
     const store = await getLibraryStore();
     return store.readDocumentPdfBytes(docId);
+  });
+
+  ipcMain.handle('library:getDocumentPdfInfo', async (_event, rawDocId: unknown) => {
+    const docId = z.string().min(1).parse(rawDocId);
+    const store = await getLibraryStore();
+    return store.getDocumentPdfInfo(docId);
+  });
+
+  ipcMain.handle(
+    'library:readDocumentPdfRange',
+    async (_event, rawDocId: unknown, rawStart: unknown, rawEnd: unknown) => {
+      const docId = z.string().min(1).parse(rawDocId);
+      const start = z.number().int().min(0).parse(rawStart);
+      const end = z.number().int().min(0).parse(rawEnd);
+      const store = await getLibraryStore();
+      return store.readDocumentPdfRange(docId, start, end);
+    }
+  );
+
+  ipcMain.handle('song:getViewState', async (_event, rawSongId: unknown) => {
+    const songId = z.string().min(1).parse(rawSongId);
+    const cfg = await getConfigStore().load();
+    return cfg.songViewState[songId] ?? null;
+  });
+
+  ipcMain.handle('song:saveViewState', async (_event, rawSongId: unknown, rawState: unknown) => {
+    const songId = z.string().min(1).parse(rawSongId);
+    const viewState = SongViewStateSchema.parse(rawState);
+    await getConfigStore().update((curr) => ({
+      ...curr,
+      songViewState: {
+        ...curr.songViewState,
+        [songId]: viewState,
+      },
+    }));
+  });
+
+  ipcMain.handle('window:isFullScreen', () => {
+    return mainWindow?.isFullScreen() ?? false;
+  });
+
+  ipcMain.handle('window:setFullScreen', (_event, rawEnabled: unknown) => {
+    const enabled = z.boolean().parse(rawEnabled);
+    if (!mainWindow) return false;
+    mainWindow.setFullScreen(enabled);
+    return mainWindow.isFullScreen();
   });
 
   ipcMain.handle('song:create', async (_event, rawInput: unknown) => {

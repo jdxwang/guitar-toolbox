@@ -145,22 +145,21 @@ export const WindowBoundsSchema = z.object({
   isMaximized: z.boolean().optional(),
 });
 
+export const SongViewStateSchema = z.object({
+  page: z.number().int().min(1),
+  zoom: z.number().min(0.25).max(4),
+  viewMode: z.enum(['single', 'two-page', 'fit-width']),
+  zoomMode: z.enum(['fit-page', 'fit-width', 'custom']).default('fit-page'),
+});
+export type StoredSongViewState = z.infer<typeof SongViewStateSchema>;
+
 export const LocalConfigSchema = z.object({
   deviceId: z.string().min(1),
   libraryPath: z.string().min(1).nullable().default(null),
   theme: z.enum(['light', 'dark']).default('light'),
   volume: z.number().min(0).max(1).default(0.8),
   windowBounds: WindowBoundsSchema.optional(),
-  songViewState: z
-    .record(
-      z.string(),
-      z.object({
-        page: z.number().int().min(1),
-        zoom: z.number().min(0.25).max(4),
-        viewMode: z.enum(['single', 'two-page', 'fit-width']),
-      })
-    )
-    .default({}),
+  songViewState: z.record(z.string(), SongViewStateSchema).default({}),
 });
 export type LocalConfig = z.infer<typeof LocalConfigSchema>;
 

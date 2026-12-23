@@ -54,6 +54,7 @@ export class LibraryStore {
   private state: LibraryState | null = null;
   private activeLock: LibraryLock | null = null;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly openPdfHandles = new Map<string, fs.FileHandle>();
 
   constructor(deviceId: string) {
     this.deviceId = deviceId;
@@ -261,11 +262,42 @@ export class LibraryStore {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
     }
+    await this.closeAllPdfHandles();
     if (this.state) {
       await releaseLibraryLock(this.state.libraryPath, this.deviceId);
     }
     this.activeLock = null;
     this.state = null;
+  }
+
+  private async closeAllPdfHandles(): Promise<void> {
+    const handles = Array.from(this.openPdfHandles.values());
+    this.openPdfHandles.clear();
+    await Promise.all(handles.map((h) => h.close().catch(() => {})));
+  }
+
+  private async getOrOpenPdfHandle(documentId: string, fullPath: string): Promise<fs.FileHandle> {
+    const existing = this.openPdfHandles.get(documentId);
+    if (existing) {
+      // Refresh LRU order
+      this.openPdfHandles.delete(documentId);
+      this.openPdfHandles.set(documentId, existing);
+      return existing;
+    }
+
+    // Keep at most 4 open PDF handles
+    if (this.openPdfHandles.size >= 4) {
+      const oldestKey = this.openPdfHandles.keys().next().value;
+      if (oldestKey !== undefined) {
+        const oldestHandle = this.openPdfHandles.get(oldestKey);
+        this.openPdfHandles.delete(oldestKey);
+        await oldestHandle?.close().catch(() => {});
+      }
+    }
+
+    const handle = await fs.open(fullPath, 'r');
+    this.openPdfHandles.set(documentId, handle);
+    return handle;
   }
 
   private requireWritableState(): LibraryState {
@@ -455,16 +487,79 @@ export class LibraryStore {
   }
 
   async readDocumentPdfBytes(documentId: string): Promise<Uint8Array> {
+    const fullPath = this.resolveDocumentPdfPath(documentId);
+    try {
+      const buffer = await fs.readFile(fullPath);
+      return new Uint8Array(buffer);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        throw new Error('PDF_MISSING: The PDF file is missing from the library.', { cause: err });
+      }
+      throw err;
+    }
+  }
+
+  async getDocumentPdfInfo(documentId: string): Promise<{ fileSize: number }> {
+    const fullPath = this.resolveDocumentPdfPath(documentId);
+    try {
+      const stat = await fs.stat(fullPath);
+      return { fileSize: stat.size };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        throw new Error('PDF_MISSING: The PDF file is missing from the library.', { cause: err });
+      }
+      throw err;
+    }
+  }
+
+  async readDocumentPdfRange(
+    documentId: string,
+    start: number,
+    end: number
+  ): Promise<Uint8Array> {
+    const fullPath = this.resolveDocumentPdfPath(documentId);
+    const safeStart = Math.max(0, Math.floor(start));
+    const safeEnd = Math.max(safeStart, Math.floor(end));
+    const length = safeEnd - safeStart;
+    if (length === 0) {
+      return new Uint8Array(0);
+    }
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const handle = await this.getOrOpenPdfHandle(documentId, fullPath);
+        const buffer = Buffer.allocUnsafe(length);
+        const { bytesRead } = await handle.read(buffer, 0, length, safeStart);
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead);
+      } catch (err) {
+        const stale = this.openPdfHandles.get(documentId);
+        if (stale) {
+          this.openPdfHandles.delete(documentId);
+          await stale.close().catch(() => {});
+        }
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') {
+          throw new Error('PDF_MISSING: The PDF file is missing from the library.', { cause: err });
+        }
+        if (attempt === 1) {
+          throw err;
+        }
+      }
+    }
+    return new Uint8Array(0);
+  }
+
+  private resolveDocumentPdfPath(documentId: string): string {
     if (!this.state) {
       throw new Error('No library is currently open.');
     }
     const doc = this.state.documents.find((d) => d.id === documentId);
     if (!doc) {
-      throw new Error(`Document not found: ${documentId}`);
+      throw new Error(`PDF_MISSING: Document record not found (${documentId}).`);
     }
-    const fullPath = this.resolveLibrarySubpath(this.state.libraryPath, doc.storedRelativePath);
-    const buffer = await fs.readFile(fullPath);
-    return new Uint8Array(buffer);
+    return this.resolveLibrarySubpath(this.state.libraryPath, doc.storedRelativePath);
   }
 
   private validateSongAttachmentsAndSections(

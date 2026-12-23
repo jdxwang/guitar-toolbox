@@ -326,4 +326,36 @@ describe('LibraryStore and storage rules', () => {
     expect(loaded.theme).toBe('dark');
     expect(loaded.libraryPath).toBe(libraryDir);
   });
+
+  it('reads PDF byte ranges accurately and reports missing PDF files cleanly', async () => {
+    const pdf = path.join(fixturesDir, 'RangeTest.pdf');
+    await createSamplePdf(pdf, 5, 'range-test');
+    const fullBytes = await fs.readFile(pdf);
+
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    const imported = await store.importPdf(pdf);
+    if (imported.status !== 'imported') throw new Error('expected imported');
+
+    const info = await store.getDocumentPdfInfo(imported.document.id);
+    expect(info.fileSize).toBe(fullBytes.byteLength);
+
+    const header = await store.readDocumentPdfRange(imported.document.id, 0, 8);
+    expect(Buffer.from(header).toString('ascii')).toBe('%PDF-1.7');
+
+    const tailStart = Math.max(0, fullBytes.byteLength - 64);
+    const tail = await store.readDocumentPdfRange(
+      imported.document.id,
+      tailStart,
+      fullBytes.byteLength
+    );
+    expect(Buffer.from(tail).equals(fullBytes.subarray(tailStart))).toBe(true);
+
+    // Delete the underlying PDF on disk and verify clear PDF_MISSING error
+    await store.close();
+    await fs.unlink(path.join(libraryDir, imported.document.storedRelativePath));
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    await expect(store.getDocumentPdfInfo(imported.document.id)).rejects.toThrow(/PDF_MISSING/);
+    await store.close();
+  });
 });

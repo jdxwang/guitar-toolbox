@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { CreateSongInput, GuitarToolboxApi, UpdateSongInput } from '../core/ipc';
+import type { StoredSongViewState } from '../core/schemas';
 
 const api: GuitarToolboxApi = {
   getAppConfig: () => ipcRenderer.invoke('app:getConfig'),
@@ -14,6 +15,22 @@ const api: GuitarToolboxApi = {
     ipcRenderer.invoke('library:importPdfFromPath', sourceFilePath),
   readDocumentPdfBytes: (documentId: string) =>
     ipcRenderer.invoke('library:readDocumentPdfBytes', documentId),
+  getDocumentPdfInfo: (documentId: string) =>
+    ipcRenderer.invoke('library:getDocumentPdfInfo', documentId),
+  readDocumentPdfRange: (documentId: string, start: number, end: number) =>
+    ipcRenderer.invoke('library:readDocumentPdfRange', documentId, start, end),
+  getSongViewState: (songId: string) => ipcRenderer.invoke('song:getViewState', songId),
+  saveSongViewState: (songId: string, state: StoredSongViewState) =>
+    ipcRenderer.invoke('song:saveViewState', songId, state),
+  isFullScreen: () => ipcRenderer.invoke('window:isFullScreen'),
+  setFullScreen: (enabled: boolean) => ipcRenderer.invoke('window:setFullScreen', enabled),
+  onFullScreenChange: (listener: (isFullScreen: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: boolean) => listener(value);
+    ipcRenderer.on('window:fullScreenChanged', handler);
+    return () => {
+      ipcRenderer.removeListener('window:fullScreenChanged', handler);
+    };
+  },
   createSong: (input: CreateSongInput) => ipcRenderer.invoke('song:create', input),
   updateSong: (input: UpdateSongInput) => ipcRenderer.invoke('song:update', input),
   setSongArchived: (songId: string, archived: boolean) =>
