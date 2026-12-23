@@ -9,6 +9,7 @@ import {
 } from '../../core/filename';
 import {
   CreateSongInputSchema,
+  SaveCustomTuningInputSchema,
   SaveMetronomePresetInputSchema,
   SavePracticeRecordInputSchema,
   UpdatePracticeRecordInputSchema,
@@ -18,17 +19,20 @@ import {
   type ImportPdfResult,
   type LibraryState,
   type OpenLibraryResult,
+  type SaveCustomTuningInput,
   type SaveMetronomePresetInput,
   type SavePracticeRecordInput,
   type UpdatePracticeRecordInput,
   type UpdateSongInput,
 } from '../../core/ipc';
+import { parseNoteName } from '../../core/musicTheory';
 import {
   formatLocalDate,
   getMonthKeyFromLocalDate,
   mergePracticeRecords,
 } from '../../core/practiceTracker';
 import {
+  CustomTuningSchema,
   detectNewerSchemaVersion,
   DocumentRecordSchema,
   LibraryMetaSchema,
@@ -36,6 +40,7 @@ import {
   PracticeRecordSchema,
   SettingsSchema,
   SongRecordSchema,
+  type CustomTuning,
   type DocumentRecord,
   type LibraryLock,
   type LibraryMeta,
@@ -692,6 +697,61 @@ export class LibraryStore {
     await writeJsonAtomic(settingsPath, updatedSettings);
     state.settings = updatedSettings;
     return updatedSettings.metronomePresets;
+  }
+
+  async saveCustomTuning(rawInput: SaveCustomTuningInput): Promise<CustomTuning[]> {
+    const state = this.requireWritableState();
+    const input = SaveCustomTuningInputSchema.parse(rawInput);
+
+    const normalizedNotes: string[] = [];
+    for (const rawNote of input.notes) {
+      const parsed = parseNoteName(rawNote);
+      if (!parsed) {
+        throw new Error(`Invalid note name in custom tuning: "${rawNote}"`);
+      }
+      normalizedNotes.push(parsed.normalized);
+    }
+
+    const tuning: CustomTuning = CustomTuningSchema.parse({
+      id: input.id ?? `custom-${crypto.randomUUID()}`,
+      name: input.name,
+      notes: normalizedNotes,
+      writtenShift: input.writtenShift,
+    });
+
+    const existingIndex = state.settings.customTunings.findIndex((t) => t.id === tuning.id);
+    const nextTunings =
+      existingIndex >= 0
+        ? state.settings.customTunings.map((t, idx) => (idx === existingIndex ? tuning : t))
+        : [...state.settings.customTunings, tuning];
+
+    const updatedSettings: LibrarySettings = SettingsSchema.parse({
+      ...state.settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      customTunings: nextTunings,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    await writeJsonAtomic(settingsPath, updatedSettings);
+    state.settings = updatedSettings;
+    return updatedSettings.customTunings;
+  }
+
+  async deleteCustomTuning(tuningId: string): Promise<CustomTuning[]> {
+    const state = this.requireWritableState();
+    const nextTunings = state.settings.customTunings.filter((t) => t.id !== tuningId);
+    const updatedSettings: LibrarySettings = SettingsSchema.parse({
+      ...state.settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      customTunings: nextTunings,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    await writeJsonAtomic(settingsPath, updatedSettings);
+    state.settings = updatedSettings;
+    return updatedSettings.customTunings;
   }
 
   buildNewPracticeRecords(rawInputs: readonly SavePracticeRecordInput[]): PracticeRecord[] {

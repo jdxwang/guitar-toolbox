@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type {
+  CustomTuning,
   DocumentRecord,
   LibraryLock,
   LibraryMeta,
@@ -75,6 +76,14 @@ export const UpdateSongInputSchema = CreateSongInputSchema.extend({
   archived: z.boolean().optional(),
 });
 export type UpdateSongInput = z.infer<typeof UpdateSongInputSchema>;
+
+export const SaveCustomTuningInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().trim().min(1).max(60),
+  notes: z.array(z.string().trim().min(1)).length(6),
+  writtenShift: z.number().int().min(-12).max(12).default(0),
+});
+export type SaveCustomTuningInput = z.infer<typeof SaveCustomTuningInputSchema>;
 
 export const SaveMetronomePresetInputSchema = z.object({
   id: z.string().min(1).optional(),
@@ -174,6 +183,8 @@ export interface GuitarToolboxApi {
   saveMetronomePreset: (input: SaveMetronomePresetInput) => Promise<MetronomePreset[]>;
   renameMetronomePreset: (presetId: string, name: string) => Promise<MetronomePreset[]>;
   deleteMetronomePreset: (presetId: string) => Promise<MetronomePreset[]>;
+  saveCustomTuning: (input: SaveCustomTuningInput) => Promise<CustomTuning[]>;
+  deleteCustomTuning: (tuningId: string) => Promise<CustomTuning[]>;
   savePracticeRecords: (inputs: SavePracticeRecordInput[]) => Promise<SavePracticeRecordsResult>;
   updatePracticeRecord: (input: UpdatePracticeRecordInput) => Promise<SavePracticeRecordsResult>;
   deletePracticeRecord: (recordId: string) => Promise<SavePracticeRecordsResult>;

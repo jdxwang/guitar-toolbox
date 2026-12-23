@@ -3,6 +3,7 @@ import type {
   CreateSongInput,
   LibraryState,
   OpenLibraryResult,
+  SaveCustomTuningInput,
   SavePracticeRecordInput,
   UpdatePracticeRecordInput,
   UpdateSongInput,
@@ -41,6 +42,10 @@ import type {
   TimeSignature,
 } from '../core/schemas';
 import { filterAndSortSongs, type SongSortBy } from '../core/songFilter';
+import {
+  FretboardDrawer,
+  type FretboardExploreState,
+} from './components/FretboardDrawer';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomeSettingsPanel } from './components/MetronomeSettingsPanel';
 import { PdfReader } from './components/PdfReader';
@@ -119,6 +124,15 @@ export const App: React.FC = () => {
   const [pendingPracticeError, setPendingPracticeError] = useState<string | null>(null);
   const metronomeRunningRef = useRef(false);
   const metronomeBpmRef = useRef(metronomeConfig.bpm);
+
+  // Fretboard drawer & explore state (exploring never alters the song until Save to song)
+  const [fretboardOpen, setFretboardOpen] = useState(false);
+  const [fretboardExplore, setFretboardExplore] = useState<FretboardExploreState>({
+    writtenTonic: 'E',
+    scaleId: 'natural-minor',
+    tuningId: 'standard',
+    capo: 0,
+  });
 
   useEffect(() => {
     metronomeRunningRef.current = metronomeRunning;
@@ -645,7 +659,25 @@ export const App: React.FC = () => {
     await window.guitarToolbox.setStartTimerWithMetronome(enabled).catch(() => {});
   }, []);
 
-  // Keyboard shortcuts: L toggles library, T toggles timer, Space toggles metronome, Up/Down adjusts BPM (±1 / Shift ±5)
+  const handleSaveCustomTuning = useCallback(async (input: SaveCustomTuningInput) => {
+    const updatedTunings = await window.guitarToolbox.saveCustomTuning(input);
+    const newest = updatedTunings[updatedTunings.length - 1];
+    setLibrary((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, customTunings: updatedTunings } } : prev
+    );
+    if (newest) {
+      setFretboardExplore((prev) => ({ ...prev, tuningId: newest.id }));
+    }
+  }, []);
+
+  const handleDeleteCustomTuning = useCallback(async (tuningId: string) => {
+    const updatedTunings = await window.guitarToolbox.deleteCustomTuning(tuningId);
+    setLibrary((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, customTunings: updatedTunings } } : prev
+    );
+  }, []);
+
+  // Keyboard shortcuts: L library, F fretboard, T timer, Space metronome, Up/Down BPM (±1 / Shift ±5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
@@ -665,6 +697,11 @@ export const App: React.FC = () => {
       if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
         setSidebarOpen((open) => !open);
+        return;
+      }
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        setFretboardOpen((open) => !open);
         return;
       }
       if (e.key === 't' || e.key === 'T') {
@@ -719,6 +756,41 @@ export const App: React.FC = () => {
     if (!library || !selectedSongId) return null;
     return library.songs.find((s) => s.id === selectedSongId) ?? null;
   }, [library, selectedSongId]);
+
+  const applySongToFretboard = useCallback((song: SongRecord) => {
+    setFretboardExplore({
+      writtenTonic: song.key?.tonic ?? 'E',
+      scaleId: song.key?.scaleId ?? 'natural-minor',
+      tuningId: song.tuningId ?? 'standard',
+      capo: song.capo ?? 0,
+    });
+  }, []);
+
+  const handleSaveFretboardToSong = useCallback(
+    async (state: FretboardExploreState) => {
+      if (!selectedSong) return;
+      const updated = await window.guitarToolbox.updateSong({
+        id: selectedSong.id,
+        title: selectedSong.title,
+        artist: selectedSong.artist,
+        attachments: selectedSong.attachments,
+        key: { tonic: state.writtenTonic, scaleId: state.scaleId },
+        tuningId: state.tuningId,
+        capo: state.capo,
+        targetBpm: selectedSong.targetBpm ?? null,
+        timeSignature: selectedSong.timeSignature ?? null,
+        sections: selectedSong.sections,
+        notes: selectedSong.notes,
+        archived: selectedSong.archived,
+      });
+      setLibrary((prev) =>
+        prev
+          ? { ...prev, songs: prev.songs.map((s) => (s.id === updated.id ? updated : s)) }
+          : prev
+      );
+    },
+    [selectedSong]
+  );
 
   const applySongToMetronome = useCallback(
     (song: SongRecord, lib: LibraryState | null) => {
@@ -804,6 +876,7 @@ export const App: React.FC = () => {
     setSelectedSongId(created.id);
     setSelectedSectionId('');
     applySongToMetronome(created, library);
+    applySongToFretboard(created);
     if (!addAnother) {
       setEditorState(null);
     }
@@ -816,6 +889,9 @@ export const App: React.FC = () => {
         ? { ...prev, songs: prev.songs.map((s) => (s.id === updated.id ? updated : s)) }
         : prev
     );
+    if (selectedSongId === updated.id) {
+      applySongToFretboard(updated);
+    }
     setEditorState(null);
   };
 
@@ -979,6 +1055,7 @@ export const App: React.FC = () => {
                         setSelectedSongId(song.id);
                         setSelectedSectionId('');
                         applySongToMetronome(song, library);
+                        applySongToFretboard(song);
                         if (timerEngineRef.current.getStatus() !== 'idle') {
                           timerEngineRef.current.switchActivity(
                             { type: 'song', songId: song.id, sectionId: null },
@@ -1189,6 +1266,20 @@ export const App: React.FC = () => {
               )}
             </div>
           )}
+
+          {fretboardOpen && (
+            <FretboardDrawer
+              explore={fretboardExplore}
+              customTunings={library?.settings.customTunings ?? []}
+              selectedSong={selectedSong}
+              isReadOnly={isReadOnly}
+              onChangeExplore={setFretboardExplore}
+              onSaveToSong={handleSaveFretboardToSong}
+              onSaveCustomTuning={handleSaveCustomTuning}
+              onDeleteCustomTuning={handleDeleteCustomTuning}
+              onClose={() => setFretboardOpen(false)}
+            />
+          )}
         </main>
       </div>
 
@@ -1335,6 +1426,16 @@ export const App: React.FC = () => {
               <div className="bottom-divider" />
             </>
           )}
+          <button
+            type="button"
+            className={`btn btn-sm ${fretboardOpen ? 'btn-active' : ''}`}
+            onClick={() => setFretboardOpen((v) => !v)}
+            data-testid="fretboard-toggle"
+            title="Show or hide fretboard (F)"
+          >
+            Fretboard
+          </button>
+          <div className="bottom-divider" />
           <button type="button" className="btn btn-sm" onClick={() => void handleToggleTheme()}>
             {theme === 'light' ? 'Dark Theme' : 'Light Theme'}
           </button>

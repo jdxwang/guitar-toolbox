@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
   CreateSongInputSchema,
+  SaveCustomTuningInputSchema,
   SaveMetronomePresetInputSchema,
   SavePracticeRecordInputSchema,
   UpdatePracticeRecordInputSchema,
@@ -429,6 +430,18 @@ function registerIpcHandlers(): void {
     const presetId = z.string().min(1).parse(rawId);
     const store = await getLibraryStore();
     return store.deleteMetronomePreset(presetId);
+  });
+
+  ipcMain.handle('tuning:saveCustom', async (_event, rawInput: unknown) => {
+    const input = SaveCustomTuningInputSchema.parse(rawInput);
+    const store = await getLibraryStore();
+    return store.saveCustomTuning(input);
+  });
+
+  ipcMain.handle('tuning:deleteCustom', async (_event, rawId: unknown) => {
+    const tuningId = z.string().min(1).parse(rawId);
+    const store = await getLibraryStore();
+    return store.deleteCustomTuning(tuningId);
   });
 
   async function saveOrQueuePracticeRecords(records: PracticeRecord[]) {

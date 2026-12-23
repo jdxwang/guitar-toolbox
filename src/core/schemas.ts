@@ -12,10 +12,11 @@ export type LibraryMeta = z.infer<typeof LibraryMetaSchema>;
 
 export const CustomTuningSchema = z.object({
   id: z.string().min(1),
-  name: z.string().min(1),
+  name: z.string().trim().min(1).max(60),
   notes: z.array(z.string().min(1)).length(6),
   writtenShift: z.number().int().min(-12).max(12).default(0),
 });
+export type CustomTuning = z.infer<typeof CustomTuningSchema>;
 
 export const TimeSignatureSchema = z.object({
   beats: z.number().int().min(1).max(16),

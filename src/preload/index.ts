@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   CreateSongInput,
   GuitarToolboxApi,
+  SaveCustomTuningInput,
   SaveMetronomePresetInput,
   SavePracticeRecordInput,
   UpdatePracticeRecordInput,
@@ -66,6 +67,10 @@ const api: GuitarToolboxApi = {
     ipcRenderer.invoke('metronome:renamePreset', presetId, name),
   deleteMetronomePreset: (presetId: string) =>
     ipcRenderer.invoke('metronome:deletePreset', presetId),
+  saveCustomTuning: (input: SaveCustomTuningInput) =>
+    ipcRenderer.invoke('tuning:saveCustom', input),
+  deleteCustomTuning: (tuningId: string) =>
+    ipcRenderer.invoke('tuning:deleteCustom', tuningId),
   savePracticeRecords: (inputs: SavePracticeRecordInput[]) =>
     ipcRenderer.invoke('practice:saveRecords', inputs),
   updatePracticeRecord: (input: UpdatePracticeRecordInput) =>
