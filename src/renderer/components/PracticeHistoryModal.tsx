@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import type { SavePracticeRecordInput, UpdatePracticeRecordInput } from '../../core/ipc';
 import { clampBpm } from '../../core/metronome';
 import {
@@ -7,11 +7,18 @@ import {
   parseDurationInput,
   type PracticeActivity,
 } from '../../core/practiceTracker';
+import {
+  computePeriodTotals,
+  computeSongProgress,
+  filterPracticeHistory,
+  type TempoChartPoint,
+} from '../../core/progress';
 import type { PracticeRecord, SongRecord } from '../../core/schemas';
 
 interface PracticeHistoryModalProps {
   records: PracticeRecord[];
   songs: SongRecord[];
+  initialSongId?: string | null;
   isReadOnly: boolean;
   onCreateManual: (input: SavePracticeRecordInput) => Promise<void>;
   onUpdateRecord: (input: UpdatePracticeRecordInput) => Promise<void>;
@@ -57,22 +64,199 @@ function formatRecordActivity(record: PracticeRecord, songs: SongRecord[]): stri
   return song.title;
 }
 
+const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null }> = ({
+  points,
+  targetBpm,
+}) => {
+  if (points.length === 0) {
+    return (
+      <div className="muted" style={{ fontSize: 12, padding: '12px 0' }}>
+        No tempo data recorded for this song yet.
+      </div>
+    );
+  }
+
+  const width = 620;
+  const height = 165;
+  const padL = 40;
+  const padR = 16;
+  const padT = 14;
+  const padB = 28;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const allBpms: number[] = [];
+  if (targetBpm !== null) allBpms.push(targetBpm);
+  for (const pt of points) {
+    if (pt.perfect !== null) allBpms.push(pt.perfect);
+    if (pt.clean !== null) allBpms.push(pt.clean);
+    if (pt.sloppy !== null) allBpms.push(pt.sloppy);
+    if (pt.highestMetronomeBpm !== null) allBpms.push(pt.highestMetronomeBpm);
+  }
+  const rawMin = Math.min(...allBpms);
+  const rawMax = Math.max(...allBpms);
+  const minY = Math.max(20, Math.floor((rawMin - 10) / 10) * 10);
+  const maxY = Math.min(300, Math.ceil((rawMax + 10) / 10) * 10);
+  const spanY = Math.max(20, maxY - minY);
+
+  const xAt = (idx: number) =>
+    points.length === 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
+  const yAt = (bpm: number) => padT + plotH - ((bpm - minY) / spanY) * plotH;
+
+  const buildPolyline = (getter: (pt: TempoChartPoint) => number | null): string => {
+    const coords: string[] = [];
+    points.forEach((pt, idx) => {
+      const val = getter(pt);
+      if (val !== null) {
+        coords.push(`${xAt(idx).toFixed(1)},${yAt(val).toFixed(1)}`);
+      }
+    });
+    return coords.join(' ');
+  };
+
+  const yTicks = [minY, Math.round((minY + maxY) / 2), maxY];
+
+  return (
+    <div className="tempo-chart-wrap" data-testid="tempo-over-time-chart">
+      <svg
+        width="100%"
+        viewBox={`0 0 ${width} ${height}`}
+        role="img"
+        aria-label="Tempo over time chart"
+      >
+        {/* Horizontal grid lines & Y axis labels */}
+        {yTicks.map((tick) => (
+          <g key={`ytick-${tick}`}>
+            <line
+              x1={padL}
+              y1={yAt(tick)}
+              x2={width - padR}
+              y2={yAt(tick)}
+              className="chart-grid-line"
+            />
+            <text x={padL - 6} y={yAt(tick) + 3.5} textAnchor="end" className="chart-axis-text">
+              {tick}
+            </text>
+          </g>
+        ))}
+
+        {/* Target BPM line */}
+        {targetBpm !== null && (
+          <g>
+            <line
+              x1={padL}
+              y1={yAt(targetBpm)}
+              x2={width - padR}
+              y2={yAt(targetBpm)}
+              className="chart-target-line"
+            />
+            <text
+              x={width - padR}
+              y={yAt(targetBpm) - 4}
+              textAnchor="end"
+              className="chart-target-label"
+            >
+              Target {targetBpm}
+            </text>
+          </g>
+        )}
+
+        {/* Series polylines */}
+        <polyline points={buildPolyline((p) => p.sloppy)} className="chart-line-sloppy" fill="none" />
+        <polyline points={buildPolyline((p) => p.clean)} className="chart-line-clean" fill="none" />
+        <polyline points={buildPolyline((p) => p.perfect)} className="chart-line-perfect" fill="none" />
+
+        {/* Data points */}
+        {points.map((pt, idx) => {
+          const cx = xAt(idx);
+          return (
+            <g key={pt.id}>
+              {pt.sloppy !== null && (
+                <circle cx={cx} cy={yAt(pt.sloppy)} r={3.5} className="chart-dot-sloppy">
+                  <title>{`${pt.localDate}: Sloppy ${pt.sloppy} BPM`}</title>
+                </circle>
+              )}
+              {pt.clean !== null && (
+                <circle cx={cx} cy={yAt(pt.clean)} r={4} className="chart-dot-clean">
+                  <title>{`${pt.localDate}: Clean ${pt.clean} BPM`}</title>
+                </circle>
+              )}
+              {pt.perfect !== null && (
+                <circle cx={cx} cy={yAt(pt.perfect)} r={4.5} className="chart-dot-perfect">
+                  <title>{`${pt.localDate}: Perfect ${pt.perfect} BPM`}</title>
+                </circle>
+              )}
+            </g>
+          );
+        })}
+
+        {/* X axis start & end dates */}
+        <text x={padL} y={height - 6} textAnchor="start" className="chart-axis-text">
+          {points[0]?.localDate}
+        </text>
+        {points.length > 1 && (
+          <text x={width - padR} y={height - 6} textAnchor="end" className="chart-axis-text">
+            {points[points.length - 1]?.localDate}
+          </text>
+        )}
+      </svg>
+      <div className="chart-legend">
+        <span className="badge badge-perfect">Perfect</span>
+        <span className="badge badge-clean">Clean</span>
+        <span className="badge badge-sloppy">Sloppy</span>
+      </div>
+    </div>
+  );
+};
+
 export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
   records,
   songs,
+  initialSongId = null,
   isReadOnly,
   onCreateManual,
   onUpdateRecord,
   onDeleteRecord,
   onClose,
 }) => {
+  const [activeTab, setActiveTab] = useState<'history' | 'progress'>('history');
+  const [filterSongId, setFilterSongId] = useState<string>('');
+  const [filterFromDate, setFilterFromDate] = useState<string>('');
+  const [filterToDate, setFilterToDate] = useState<string>('');
+  const [progressSongId, setProgressSongId] = useState<string>(
+    () => initialSongId ?? songs[0]?.id ?? ''
+  );
+
   const [formState, setFormState] = useState<RecordFormState | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const periodTotals = useMemo(() => computePeriodTotals(records), [records]);
+
+  const filteredRecords = useMemo(
+    () =>
+      filterPracticeHistory(records, {
+        songId: filterSongId,
+        fromDate: filterFromDate,
+        toDate: filterToDate,
+      }),
+    [records, filterSongId, filterFromDate, filterToDate]
+  );
+
+  const selectedProgressSong = useMemo(() => {
+    if (songs.length === 0) return null;
+    return songs.find((s) => s.id === progressSongId) ?? songs[0] ?? null;
+  }, [songs, progressSongId]);
+
+  const songProgress = useMemo(() => {
+    if (!selectedProgressSong) return null;
+    return computeSongProgress(selectedProgressSong, records);
+  }, [selectedProgressSong, records]);
+
   const openManualForm = () => {
     setError(null);
+    setActiveTab('history');
     const firstSong = songs.find((s) => !s.archived) ?? songs[0];
     setFormState({
       mode: 'create',
@@ -203,12 +387,37 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Practice history"
+      aria-label="Practice progress and history"
       data-testid="practice-history-modal"
     >
       <div className="modal modal-lg">
         <div className="modal-header">
-          <h2>Practice History ({records.length})</h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <h2>Progress &amp; History</h2>
+            <div className="segmented" role="tablist" aria-label="Progress views">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'history'}
+                className={`btn btn-sm ${activeTab === 'history' ? 'btn-active' : ''}`}
+                data-testid="progress-tab-history"
+                onClick={() => setActiveTab('history')}
+              >
+                History ({records.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'progress'}
+                className={`btn btn-sm ${activeTab === 'progress' ? 'btn-active' : ''}`}
+                data-testid="progress-tab-songs"
+                onClick={() => setActiveTab('progress')}
+              >
+                Song Progress
+              </button>
+            </div>
+          </div>
+
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
@@ -225,264 +434,525 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
         </div>
 
         <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* This week (Mon start) & This month totals */}
+          <div className="progress-summary-strip">
+            <div className="progress-stat-card">
+              <div className="detail-label">This Week (Mon)</div>
+              <div className="detail-value" data-testid="progress-week-total">
+                {formatDuration(periodTotals.thisWeekSeconds)}
+              </div>
+            </div>
+            <div className="progress-stat-card">
+              <div className="detail-label">This Month</div>
+              <div className="detail-value" data-testid="progress-month-total">
+                {formatDuration(periodTotals.thisMonthSeconds)}
+              </div>
+            </div>
+            <div className="progress-stat-card">
+              <div className="detail-label">All Time</div>
+              <div className="detail-value" data-testid="progress-alltime-total">
+                {formatDuration(periodTotals.allTimeSeconds)}
+              </div>
+            </div>
+          </div>
+
           {error && (
             <div className="banner" role="alert" style={{ borderRadius: 6 }}>
               {error}
             </div>
           )}
 
-          {formState && (
-            <form
-              className="practice-draft-card"
-              onSubmit={(e) => void handleSubmitForm(e)}
-              data-testid="practice-record-form"
-            >
-              <div className="practice-draft-header">
-                <strong>
-                  {formState.mode === 'create' ? 'New Manual Practice Entry' : 'Edit Practice Record'}
-                </strong>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setFormState(null)}
-                >
-                  Cancel
-                </button>
-              </div>
-
-              <div className="practice-draft-grid">
-                <label className="form-field">
-                  <span>Type</span>
+          {activeTab === 'history' ? (
+            <>
+              {/* Song & date range filters */}
+              <div className="history-filters" data-testid="history-filters">
+                <label className="fretboard-inline-control">
+                  <span>Song</span>
                   <select
                     className="select"
-                    aria-label="Activity type"
-                    value={formState.activityType}
-                    onChange={(e) =>
-                      setFormState({
-                        ...formState,
-                        activityType: e.target.value as 'song' | 'exercise',
-                      })
-                    }
+                    aria-label="Filter history by song"
+                    value={filterSongId}
+                    onChange={(e) => setFilterSongId(e.target.value)}
                   >
-                    <option value="song" disabled={songs.length === 0}>
-                      Song
-                    </option>
-                    <option value="exercise">Exercise</option>
+                    <option value="">All songs &amp; exercises</option>
+                    <option value="__exercise__">Exercises only</option>
+                    {songs.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title}
+                      </option>
+                    ))}
                   </select>
                 </label>
+                <label className="fretboard-inline-control">
+                  <span>From</span>
+                  <input
+                    type="date"
+                    className="input"
+                    aria-label="Filter from date"
+                    value={filterFromDate}
+                    onChange={(e) => setFilterFromDate(e.target.value)}
+                  />
+                </label>
+                <label className="fretboard-inline-control">
+                  <span>To</span>
+                  <input
+                    type="date"
+                    className="input"
+                    aria-label="Filter to date"
+                    value={filterToDate}
+                    onChange={(e) => setFilterToDate(e.target.value)}
+                  />
+                </label>
+                {(filterSongId || filterFromDate || filterToDate) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setFilterSongId('');
+                      setFilterFromDate('');
+                      setFilterToDate('');
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
 
-                {formState.activityType === 'song' ? (
-                  <>
+              {formState && (
+                <form
+                  className="practice-draft-card"
+                  onSubmit={(e) => void handleSubmitForm(e)}
+                  data-testid="practice-record-form"
+                >
+                  <div className="practice-draft-header">
+                    <strong>
+                      {formState.mode === 'create'
+                        ? 'New Manual Practice Entry'
+                        : 'Edit Practice Record'}
+                    </strong>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setFormState(null)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+
+                  <div className="practice-draft-grid">
                     <label className="form-field">
+                      <span>Type</span>
+                      <select
+                        className="select"
+                        aria-label="Activity type"
+                        value={formState.activityType}
+                        onChange={(e) =>
+                          setFormState({
+                            ...formState,
+                            activityType: e.target.value as 'song' | 'exercise',
+                          })
+                        }
+                      >
+                        <option value="song" disabled={songs.length === 0}>
+                          Song
+                        </option>
+                        <option value="exercise">Exercise</option>
+                      </select>
+                    </label>
+
+                    {formState.activityType === 'song' ? (
+                      <>
+                        <label className="form-field">
+                          <span>Song</span>
+                          <select
+                            className="select"
+                            aria-label="Practice song"
+                            value={formState.songId}
+                            onChange={(e) =>
+                              setFormState({
+                                ...formState,
+                                songId: e.target.value,
+                                sectionId: '',
+                              })
+                            }
+                          >
+                            {songs.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.title}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="form-field">
+                          <span>Section</span>
+                          <select
+                            className="select"
+                            aria-label="Practice section"
+                            value={formState.sectionId}
+                            onChange={(e) =>
+                              setFormState({ ...formState, sectionId: e.target.value })
+                            }
+                          >
+                            <option value="">Whole song</option>
+                            {selectedFormSong?.sections.map((sec) => (
+                              <option key={sec.id} value={sec.id}>
+                                {sec.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </>
+                    ) : (
+                      <label className="form-field" style={{ gridColumn: 'span 2' }}>
+                        <span>Exercise name</span>
+                        <input
+                          type="text"
+                          className="input"
+                          aria-label="Exercise name"
+                          placeholder="e.g. Alternate picking"
+                          value={formState.exerciseName}
+                          onChange={(e) =>
+                            setFormState({ ...formState, exerciseName: e.target.value })
+                          }
+                        />
+                      </label>
+                    )}
+
+                    <label className="form-field">
+                      <span>Date</span>
+                      <input
+                        type="date"
+                        className="input"
+                        aria-label="Practice date"
+                        value={formState.localDate}
+                        onChange={(e) =>
+                          setFormState({ ...formState, localDate: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <div className="practice-draft-grid">
+                    <label className="form-field">
+                      <span>Duration (MM:SS)</span>
+                      <input
+                        type="text"
+                        className="input"
+                        aria-label="Record duration"
+                        value={formState.durationText}
+                        onChange={(e) =>
+                          setFormState({ ...formState, durationText: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="form-field">
+                      <span>Perfect (BPM)</span>
+                      <input
+                        type="number"
+                        className="input"
+                        min={20}
+                        max={300}
+                        aria-label="Record perfect BPM"
+                        value={formState.perfectText}
+                        onChange={(e) =>
+                          setFormState({ ...formState, perfectText: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="form-field">
+                      <span>Clean (BPM)</span>
+                      <input
+                        type="number"
+                        className="input"
+                        min={20}
+                        max={300}
+                        aria-label="Record clean BPM"
+                        value={formState.cleanText}
+                        onChange={(e) =>
+                          setFormState({ ...formState, cleanText: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label className="form-field">
+                      <span>Sloppy (BPM)</span>
+                      <input
+                        type="number"
+                        className="input"
+                        min={20}
+                        max={300}
+                        aria-label="Record sloppy BPM"
+                        value={formState.sloppyText}
+                        onChange={(e) =>
+                          setFormState({ ...formState, sloppyText: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+
+                  <label className="form-field">
+                    <span>Comment</span>
+                    <input
+                      type="text"
+                      className="input"
+                      aria-label="Record comment"
+                      value={formState.comment}
+                      onChange={(e) => setFormState({ ...formState, comment: e.target.value })}
+                    />
+                  </label>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
+                      {saving
+                        ? 'Saving…'
+                        : formState.mode === 'create'
+                          ? 'Add Entry'
+                          : 'Save Changes'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {filteredRecords.length === 0 ? (
+                <div className="muted" style={{ padding: 20, textAlign: 'center' }}>
+                  {records.length === 0
+                    ? 'No practice records yet. Start the timer or add a manual entry.'
+                    : 'No practice records match your filters.'}
+                </div>
+              ) : (
+                <div className="history-list" data-testid="practice-history-list">
+                  {filteredRecords.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="history-item"
+                      data-testid={`history-item-${rec.id}`}
+                    >
+                      <div className="history-item-main">
+                        <div className="history-item-title">
+                          <strong>{formatRecordActivity(rec, songs)}</strong>
+                          <span className="badge">{formatDuration(rec.activeSeconds)}</span>
+                          <span className="muted" style={{ fontSize: 12 }}>
+                            {rec.localDate} · {rec.source}
+                          </span>
+                        </div>
+                        <div className="history-item-meta">
+                          {rec.bestTempos.perfect !== null && (
+                            <span className="badge badge-perfect">
+                              Perfect {rec.bestTempos.perfect}
+                            </span>
+                          )}
+                          {rec.bestTempos.clean !== null && (
+                            <span className="badge badge-clean">Clean {rec.bestTempos.clean}</span>
+                          )}
+                          {rec.bestTempos.sloppy !== null && (
+                            <span className="badge badge-sloppy">
+                              Sloppy {rec.bestTempos.sloppy}
+                            </span>
+                          )}
+                          {rec.tempoSegments.length > 0 && (
+                            <span className="muted" style={{ fontSize: 12 }}>
+                              Metronome:{' '}
+                              {rec.tempoSegments
+                                .map((s) => `${s.bpm} BPM (${formatDuration(s.seconds)})`)
+                                .join(', ')}
+                            </span>
+                          )}
+                        </div>
+                        {rec.comment && <div className="history-item-comment">{rec.comment}</div>}
+                      </div>
+
+                      {!isReadOnly && (
+                        <div className="history-item-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => openEditForm(rec)}
+                          >
+                            Edit
+                          </button>
+                          {confirmDeleteId === rec.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-danger"
+                                disabled={saving}
+                                onClick={() => void handleConfirmDelete(rec.id)}
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={() => setConfirmDeleteId(rec.id)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            /* Song Progress Tab */
+            <div className="song-progress-view" data-testid="song-progress-view">
+              {songs.length === 0 ? (
+                <div className="muted" style={{ padding: 20, textAlign: 'center' }}>
+                  Import a PDF and add a song to track song progress.
+                </div>
+              ) : (
+                <>
+                  <div className="history-filters">
+                    <label className="fretboard-inline-control">
                       <span>Song</span>
                       <select
                         className="select"
-                        aria-label="Practice song"
-                        value={formState.songId}
-                        onChange={(e) =>
-                          setFormState({ ...formState, songId: e.target.value, sectionId: '' })
-                        }
+                        aria-label="Select song for progress"
+                        value={selectedProgressSong?.id ?? ''}
+                        onChange={(e) => setProgressSongId(e.target.value)}
                       >
                         {songs.map((s) => (
                           <option key={s.id} value={s.id}>
                             {s.title}
+                            {s.artist ? ` — ${s.artist}` : ''}
                           </option>
                         ))}
                       </select>
                     </label>
-                    <label className="form-field">
-                      <span>Section</span>
-                      <select
-                        className="select"
-                        aria-label="Practice section"
-                        value={formState.sectionId}
-                        onChange={(e) => setFormState({ ...formState, sectionId: e.target.value })}
-                      >
-                        <option value="">Whole song</option>
-                        {selectedFormSong?.sections.map((sec) => (
-                          <option key={sec.id} value={sec.id}>
-                            {sec.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
-                ) : (
-                  <label className="form-field" style={{ gridColumn: 'span 2' }}>
-                    <span>Exercise name</span>
-                    <input
-                      type="text"
-                      className="input"
-                      aria-label="Exercise name"
-                      placeholder="e.g. Alternate picking"
-                      value={formState.exerciseName}
-                      onChange={(e) =>
-                        setFormState({ ...formState, exerciseName: e.target.value })
-                      }
-                    />
-                  </label>
-                )}
-
-                <label className="form-field">
-                  <span>Date</span>
-                  <input
-                    type="date"
-                    className="input"
-                    aria-label="Practice date"
-                    value={formState.localDate}
-                    onChange={(e) => setFormState({ ...formState, localDate: e.target.value })}
-                  />
-                </label>
-              </div>
-
-              <div className="practice-draft-grid">
-                <label className="form-field">
-                  <span>Duration (MM:SS)</span>
-                  <input
-                    type="text"
-                    className="input"
-                    aria-label="Record duration"
-                    value={formState.durationText}
-                    onChange={(e) => setFormState({ ...formState, durationText: e.target.value })}
-                  />
-                </label>
-                <label className="form-field">
-                  <span>Perfect (BPM)</span>
-                  <input
-                    type="number"
-                    className="input"
-                    min={20}
-                    max={300}
-                    aria-label="Record perfect BPM"
-                    value={formState.perfectText}
-                    onChange={(e) => setFormState({ ...formState, perfectText: e.target.value })}
-                  />
-                </label>
-                <label className="form-field">
-                  <span>Clean (BPM)</span>
-                  <input
-                    type="number"
-                    className="input"
-                    min={20}
-                    max={300}
-                    aria-label="Record clean BPM"
-                    value={formState.cleanText}
-                    onChange={(e) => setFormState({ ...formState, cleanText: e.target.value })}
-                  />
-                </label>
-                <label className="form-field">
-                  <span>Sloppy (BPM)</span>
-                  <input
-                    type="number"
-                    className="input"
-                    min={20}
-                    max={300}
-                    aria-label="Record sloppy BPM"
-                    value={formState.sloppyText}
-                    onChange={(e) => setFormState({ ...formState, sloppyText: e.target.value })}
-                  />
-                </label>
-              </div>
-
-              <label className="form-field">
-                <span>Comment</span>
-                <input
-                  type="text"
-                  className="input"
-                  aria-label="Record comment"
-                  value={formState.comment}
-                  onChange={(e) => setFormState({ ...formState, comment: e.target.value })}
-                />
-              </label>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
-                  {saving ? 'Saving…' : formState.mode === 'create' ? 'Add Entry' : 'Save Changes'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {records.length === 0 ? (
-            <div className="muted" style={{ padding: 20, textAlign: 'center' }}>
-              No practice records yet. Start the timer or add a manual entry.
-            </div>
-          ) : (
-            <div className="history-list" data-testid="practice-history-list">
-              {records.map((rec) => (
-                <div key={rec.id} className="history-item" data-testid={`history-item-${rec.id}`}>
-                  <div className="history-item-main">
-                    <div className="history-item-title">
-                      <strong>{formatRecordActivity(rec, songs)}</strong>
-                      <span className="badge">{formatDuration(rec.activeSeconds)}</span>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        {rec.localDate} · {rec.source}
-                      </span>
-                    </div>
-                    <div className="history-item-meta">
-                      {rec.bestTempos.perfect !== null && (
-                        <span className="badge badge-perfect">
-                          Perfect {rec.bestTempos.perfect}
-                        </span>
-                      )}
-                      {rec.bestTempos.clean !== null && (
-                        <span className="badge badge-clean">Clean {rec.bestTempos.clean}</span>
-                      )}
-                      {rec.bestTempos.sloppy !== null && (
-                        <span className="badge badge-sloppy">Sloppy {rec.bestTempos.sloppy}</span>
-                      )}
-                      {rec.tempoSegments.length > 0 && (
-                        <span className="muted" style={{ fontSize: 12 }}>
-                          Metronome:{' '}
-                          {rec.tempoSegments
-                            .map((s) => `${s.bpm} BPM (${formatDuration(s.seconds)})`)
-                            .join(', ')}
-                        </span>
-                      )}
-                    </div>
-                    {rec.comment && <div className="history-item-comment">{rec.comment}</div>}
                   </div>
 
-                  {!isReadOnly && (
-                    <div className="history-item-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => openEditForm(rec)}
-                      >
-                        Edit
-                      </button>
-                      {confirmDeleteId === rec.id ? (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-danger"
-                            disabled={saving}
-                            onClick={() => void handleConfirmDelete(rec.id)}
-                          >
-                            Confirm
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() => setConfirmDeleteId(null)}
-                          >
-                            Cancel
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setConfirmDeleteId(rec.id)}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </div>
+                  {songProgress && (
+                    <>
+                      <div className="progress-summary-strip">
+                        <div className="progress-stat-card">
+                          <div className="detail-label">Song Total Time</div>
+                          <div className="detail-value" data-testid="song-progress-total-time">
+                            {formatDuration(songProgress.totalSeconds)}
+                          </div>
+                        </div>
+                        <div className="progress-stat-card">
+                          <div className="detail-label">Last Practised</div>
+                          <div className="detail-value" data-testid="song-progress-last-date">
+                            {songProgress.lastPractisedDate ?? 'Never'}
+                          </div>
+                        </div>
+                        <div className="progress-stat-card">
+                          <div className="detail-label">Target BPM</div>
+                          <div className="detail-value">
+                            {songProgress.targetBpm ? `${songProgress.targetBpm} BPM` : '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <table className="sections-table" data-testid="song-progress-table">
+                        <thead>
+                          <tr>
+                            <th>Scope</th>
+                            <th>Time</th>
+                            <th>Perfect</th>
+                            <th>Clean</th>
+                            <th>Sloppy</th>
+                            <th>Progress to Target</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr data-testid="whole-song-progress">
+                            <td>
+                              <strong>Whole song</strong>
+                            </td>
+                            <td>{formatDuration(songProgress.wholeSongSeconds)}</td>
+                            <td>
+                              {songProgress.wholeSongBestTempos.perfect !== null ? (
+                                <span className="badge badge-perfect">
+                                  {songProgress.wholeSongBestTempos.perfect} BPM
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td>
+                              {songProgress.wholeSongBestTempos.clean !== null ? (
+                                <span className="badge badge-clean">
+                                  {songProgress.wholeSongBestTempos.clean} BPM
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td>
+                              {songProgress.wholeSongBestTempos.sloppy !== null ? (
+                                <span className="badge badge-sloppy">
+                                  {songProgress.wholeSongBestTempos.sloppy} BPM
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td>{songProgress.wholeSongProgress.label ?? '—'}</td>
+                          </tr>
+                          {songProgress.sections.map((sec) => (
+                            <tr
+                              key={sec.sectionId}
+                              data-testid={`section-progress-${sec.sectionId}`}
+                            >
+                              <td>{sec.name}</td>
+                              <td>{formatDuration(sec.totalSeconds)}</td>
+                              <td>
+                                {sec.bestTempos.perfect !== null ? (
+                                  <span className="badge badge-perfect">
+                                    {sec.bestTempos.perfect} BPM
+                                  </span>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td>
+                                {sec.bestTempos.clean !== null ? (
+                                  <span className="badge badge-clean">
+                                    {sec.bestTempos.clean} BPM
+                                  </span>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td>
+                                {sec.bestTempos.sloppy !== null ? (
+                                  <span className="badge badge-sloppy">
+                                    {sec.bestTempos.sloppy} BPM
+                                  </span>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td>{sec.progress.label ?? '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+
+                      <div className="detail-card">
+                        <div className="detail-label" style={{ marginBottom: 8 }}>
+                          Tempo Over Time
+                        </div>
+                        <TempoChart
+                          points={songProgress.tempoChartPoints}
+                          targetBpm={songProgress.targetBpm}
+                        />
+                      </div>
+                    </>
                   )}
-                </div>
-              ))}
+                </>
+              )}
             </div>
           )}
         </div>

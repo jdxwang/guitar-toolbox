@@ -1,11 +1,12 @@
 import type { SongRecord } from './schemas';
 
-export type SongSortBy = 'title' | 'artist';
+export type SongSortBy = 'title' | 'artist' | 'lastPractised';
 
 export interface SongFilterOptions {
   query: string;
   includeArchived: boolean;
   sortBy: SongSortBy;
+  lastPractisedBySongId?: Record<string, string>;
 }
 
 export function filterAndSortSongs(
@@ -27,6 +28,15 @@ export function filterAndSortSongs(
   });
 
   return filtered.sort((a, b) => {
+    if (options.sortBy === 'lastPractised') {
+      const aLast = options.lastPractisedBySongId?.[a.id] ?? '';
+      const bLast = options.lastPractisedBySongId?.[b.id] ?? '';
+      if (aLast !== bLast) {
+        if (!aLast) return 1;
+        if (!bLast) return -1;
+        return bLast.localeCompare(aLast);
+      }
+    }
     if (options.sortBy === 'artist') {
       const aHasArtist = a.artist.trim().length > 0;
       const bHasArtist = b.artist.trim().length > 0;

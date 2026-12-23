@@ -34,6 +34,7 @@ import {
   type RecoverySnapshot,
   type TimerStatus,
 } from '../core/practiceTracker';
+import { buildLastPractisedBySongId } from '../core/progress';
 import type {
   DocumentRecord,
   LibraryLock,
@@ -743,14 +744,20 @@ export const App: React.FC = () => {
     handleToggleMetronome,
   ]);
 
+  const lastPractisedBySongId = useMemo(() => {
+    if (!library) return {};
+    return buildLastPractisedBySongId(library.practiceRecords);
+  }, [library]);
+
   const visibleSongs = useMemo(() => {
     if (!library) return [];
     return filterAndSortSongs(library.songs, {
       query: searchQuery,
       includeArchived,
       sortBy,
+      lastPractisedBySongId,
     });
-  }, [library, searchQuery, includeArchived, sortBy]);
+  }, [library, searchQuery, includeArchived, sortBy, lastPractisedBySongId]);
 
   const selectedSong = useMemo(() => {
     if (!library || !selectedSongId) return null;
@@ -1021,6 +1028,7 @@ export const App: React.FC = () => {
                     >
                       <option value="title">Title</option>
                       <option value="artist">Artist</option>
+                      <option value="lastPractised">Last practised</option>
                     </select>
                   </label>
                   <label className="checkbox-label">
@@ -1677,6 +1685,7 @@ export const App: React.FC = () => {
         <PracticeHistoryModal
           records={library.practiceRecords}
           songs={library.songs}
+          initialSongId={selectedSong?.id ?? null}
           isReadOnly={isReadOnly}
           onCreateManual={handleCreateManualRecord}
           onUpdateRecord={handleUpdatePracticeRecord}
