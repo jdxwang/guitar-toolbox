@@ -163,6 +163,7 @@ export interface AppConfigSnapshot {
   theme: 'light' | 'dark';
   volume: number;
   startTimerWithMetronome: boolean;
+  sidebarWidth: number;
 }
 
 export interface GuitarToolboxApi {
@@ -170,6 +171,7 @@ export interface GuitarToolboxApi {
   setTheme: (theme: 'light' | 'dark') => Promise<AppConfigSnapshot>;
   setVolume: (volume: number) => Promise<AppConfigSnapshot>;
   setStartTimerWithMetronome: (enabled: boolean) => Promise<AppConfigSnapshot>;
+  setSidebarWidth: (width: number) => Promise<void>;
   chooseLibraryFolder: () => Promise<string | null>;
   chooseCreateLibraryFolder: () => Promise<string | null>;
   confirmLibraryFolder: (libraryPath: string) => Promise<boolean>;

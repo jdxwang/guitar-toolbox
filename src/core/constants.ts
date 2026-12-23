@@ -2,6 +2,11 @@ export const CURRENT_SCHEMA_VERSION = 1;
 export const LOCK_REFRESH_INTERVAL_MS = 30_000;
 export const LOCK_STALE_THRESHOLD_MS = 120_000;
 
+// Library sidebar, in pixels. The CSS also limits it to half the window.
+export const SIDEBAR_MIN_WIDTH = 260;
+export const SIDEBAR_MAX_WIDTH = 600;
+export const SIDEBAR_DEFAULT_WIDTH = 310;
+
 export const TONICS = [
   'C',
   'C♯',

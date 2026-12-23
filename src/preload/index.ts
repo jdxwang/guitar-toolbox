@@ -17,6 +17,7 @@ const api: GuitarToolboxApi = {
   setVolume: (volume: number) => ipcRenderer.invoke('app:setVolume', volume),
   setStartTimerWithMetronome: (enabled: boolean) =>
     ipcRenderer.invoke('app:setStartTimerWithMetronome', enabled),
+  setSidebarWidth: (width: number) => ipcRenderer.invoke('app:setSidebarWidth', width),
   chooseLibraryFolder: () => ipcRenderer.invoke('library:chooseFolder'),
   chooseCreateLibraryFolder: () => ipcRenderer.invoke('library:chooseCreateFolder'),
   confirmLibraryFolder: (libraryPath: string) =>

@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { CURRENT_SCHEMA_VERSION } from './constants';
+import {
+  CURRENT_SCHEMA_VERSION,
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+} from './constants';
 
 const SchemaVersionSchema = z.number().int().min(1).max(CURRENT_SCHEMA_VERSION);
 
@@ -227,12 +232,16 @@ export const RecoverySnapshotSchema = z.object({
   currentDraft: PracticeDraftRecordSchema.nullable(),
 });
 
+export const SidebarWidthSchema = z.number().int().min(SIDEBAR_MIN_WIDTH).max(SIDEBAR_MAX_WIDTH);
+
 export const LocalConfigSchema = z.object({
   deviceId: SafeIdSchema,
   libraryPath: z.string().min(1).nullable().default(null),
   theme: z.enum(['light', 'dark']).default('light'),
   volume: z.number().min(0).max(1).default(0.8),
   startTimerWithMetronome: z.boolean().default(false),
+  // Falls back on its own if missing or invalid, so the rest of the config is kept
+  sidebarWidth: SidebarWidthSchema.catch(SIDEBAR_DEFAULT_WIDTH),
   windowBounds: WindowBoundsSchema.optional(),
   songViewState: z.record(z.string(), SongViewStateSchema).default({}),
 });

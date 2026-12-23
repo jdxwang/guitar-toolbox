@@ -329,6 +329,24 @@ describe('LibraryStore and storage rules', () => {
     expect(loaded.libraryPath).toBe(libraryDir);
   });
 
+  it('replaces an invalid or missing sidebar width without resetting the rest of the config', async () => {
+    const userData = path.join(tmpRoot, 'userData');
+    const configPath = path.join(userData, 'config.json');
+    const first = await new LocalConfigStore(userData).update((c) => ({
+      ...c,
+      theme: 'dark',
+      libraryPath: libraryDir,
+      sidebarWidth: 420,
+    }));
+    expect((await new LocalConfigStore(userData).load()).sidebarWidth).toBe(420);
+
+    for (const sidebarWidth of [undefined, null, 'wide', 0, 601, 300.5]) {
+      await fs.writeFile(configPath, JSON.stringify({ ...first, sidebarWidth }), 'utf8');
+      const loaded = await new LocalConfigStore(userData).load();
+      expect(loaded).toEqual({ ...first, sidebarWidth: 310 });
+    }
+  });
+
   it('reads PDF byte ranges accurately and reports missing PDF files cleanly', async () => {
     const pdf = path.join(fixturesDir, 'RangeTest.pdf');
     await createSamplePdf(pdf, 5, 'range-test');
