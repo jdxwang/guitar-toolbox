@@ -591,3 +591,135 @@ textarea {
   gap: 8px;
   align-items: center;
 }
+
+/* PDF Reader */
+.reader-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.reader-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.reader-toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reader-song-title {
+  font-weight: 700;
+  font-size: 14px;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-song-artist {
+  font-size: 13px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reader-page-indicator {
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 108px;
+  text-align: center;
+}
+
+.reader-zoom-readout {
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 44px;
+  text-align: center;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.reader-info-drawer {
+  padding: 10px 14px;
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.reader-info-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.reader-info-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pdf-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pdf-loading {
+  margin: auto;
+  font-size: 15px;
+}
+
+.pdf-spread {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 16px;
+  margin: auto;
+}
+
+.pdf-fitwidth-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+}
+
+.pdf-fitwidth-page {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.pdf-canvas {
+  display: block;
+  background: #ffffff;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.16);
+  border-radius: 2px;
+}

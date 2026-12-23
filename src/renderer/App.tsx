@@ -1,13 +1,14 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BUILT_IN_TUNINGS, SCALES } from '../core/constants';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CreateSongInput,
   LibraryState,
   OpenLibraryResult,
   UpdateSongInput,
 } from '../core/ipc';
+import { docPageToSongPage } from '../core/pdfReader';
 import type { DocumentRecord, LibraryLock, SongRecord } from '../core/schemas';
 import { filterAndSortSongs, type SongSortBy } from '../core/songFilter';
+import { PdfReader } from './components/PdfReader';
 import { SongEditorModal } from './components/SongEditorModal';
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -47,12 +48,19 @@ export const App: React.FC = () => {
   const [includeArchived, setIncludeArchived] = useState(false);
   const [selectedSongId, setSelectedSongId] = useState<string | null>(null);
   const [selectedSectionId, setSelectedSectionId] = useState<string>('');
+  const readerJumpRef = useRef<((songPage: number) => void) | null>(null);
+  const [isFullScreen, setIsFullScreen] = useState(false);
   const [damagedExpanded, setDamagedExpanded] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    void window.guitarToolbox.isFullScreen().then(setIsFullScreen).catch(() => {});
+    return window.guitarToolbox.onFullScreenChange(setIsFullScreen);
+  }, []);
 
   const handleOpenResult = useCallback((result: OpenLibraryResult) => {
     setOpenError(null);
@@ -255,13 +263,28 @@ export const App: React.FC = () => {
   };
 
   const isReadOnly = Boolean(library?.readOnlyReason);
+  const hasModalOpen = Boolean(
+    editorState || lockPrompt || newerSchemaPrompt || duplicateDocPrompt || deleteConfirmSong
+  );
 
-  const scaleName = selectedSong?.key
-    ? (SCALES.find((s) => s.id === selectedSong.key?.scaleId)?.name ?? selectedSong.key.scaleId)
-    : null;
-  const tuningMeta = selectedSong?.tuningId
-    ? BUILT_IN_TUNINGS.find((t) => t.id === selectedSong.tuningId)
-    : null;
+  const handleToggleFullScreen = () => {
+    void window.guitarToolbox.setFullScreen(!isFullScreen).then(setIsFullScreen);
+  };
+
+  const handleRegisterJump = useCallback((fn: ((songPage: number) => void) | null) => {
+    readerJumpRef.current = fn;
+  }, []);
+
+  const handleSelectSection = (sectionId: string) => {
+    setSelectedSectionId(sectionId);
+    if (!selectedSong || !sectionId) return;
+    const sec = selectedSong.sections.find((s) => s.id === sectionId);
+    const att = selectedSong.attachments[0];
+    if (sec && sec.page != null && att) {
+      const songPage = docPageToSongPage(sec.page, att.startPage, att.endPage);
+      readerJumpRef.current?.(songPage);
+    }
+  };
 
   return (
     <div className="app-shell">
@@ -421,235 +444,113 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          <div className="main-scroll">
-            {initializing ? (
-              <div className="center-card">
-                <h2>Loading guitar-toolbox…</h2>
-              </div>
-            ) : !library ? (
-              <div className="center-card" data-testid="welcome-card">
-                <h1>guitar-toolbox</h1>
-                <p className="muted">
-                  Choose an existing shared library folder or create a new one. Your library
-                  location is remembered separately on each computer.
-                </p>
+          {library && selectedSong ? (
+            <PdfReader
+              key={selectedSong.id}
+              song={selectedSong}
+              document={selectedDocument}
+              onRegisterJump={handleRegisterJump}
+              shortcutsDisabled={hasModalOpen}
+              isReadOnly={isReadOnly}
+              songHasHistory={songHasHistory}
+              isFullScreen={isFullScreen}
+              onToggleFullScreen={handleToggleFullScreen}
+              onEditSong={() => setEditorState({ mode: 'edit', song: selectedSong })}
+              onToggleArchive={() => void handleToggleArchive(selectedSong)}
+              onRequestDelete={() => setDeleteConfirmSong(selectedSong)}
+            />
+          ) : (
+            <div className="main-scroll">
+              {initializing ? (
+                <div className="center-card">
+                  <h2>Loading guitar-toolbox…</h2>
+                </div>
+              ) : !library ? (
+                <div className="center-card" data-testid="welcome-card">
+                  <h1>guitar-toolbox</h1>
+                  <p className="muted">
+                    Choose an existing shared library folder or create a new one. Your library
+                    location is remembered separately on each computer.
+                  </p>
 
-                {openError && (
-                  <div className="banner" role="alert" style={{ marginBottom: 12, borderRadius: 6 }}>
-                    {openError}
+                  {openError && (
+                    <div
+                      className="banner"
+                      role="alert"
+                      style={{ marginBottom: 12, borderRadius: 6 }}
+                    >
+                      {openError}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 18 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => void handleChooseFolder()}
+                    >
+                      Choose or Create Library Folder…
+                    </button>
+
+                    <div className="form-field">
+                      <label htmlFor="manual-library-path">Or enter a library folder path</label>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <input
+                          id="manual-library-path"
+                          className="input"
+                          type="text"
+                          value={manualPath}
+                          onChange={(e) => setManualPath(e.target.value)}
+                          placeholder="/Volumes/Share/GuitarLibrary or Z:\GuitarLibrary"
+                        />
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={!manualPath.trim()}
+                          onClick={() => void openLibraryPath(manualPath)}
+                        >
+                          Open
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                )}
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 18 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => void handleChooseFolder()}
-                  >
-                    Choose or Create Library Folder…
-                  </button>
-
-                  <div className="form-field">
-                    <label htmlFor="manual-library-path">Or enter a library folder path</label>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <input
-                        id="manual-library-path"
-                        className="input"
-                        type="text"
-                        value={manualPath}
-                        onChange={(e) => setManualPath(e.target.value)}
-                        placeholder="/Volumes/Share/GuitarLibrary or Z:\GuitarLibrary"
-                      />
+                </div>
+              ) : (
+                <div className="center-card" data-testid="empty-selection">
+                  <h2>{library.songs.length === 0 ? 'Your library is ready' : 'Select a song'}</h2>
+                  <p className="muted">
+                    {library.songs.length === 0
+                      ? 'Import a single-song PDF or a songbook to add your first song.'
+                      : `This library has ${library.songs.length} ${
+                          library.songs.length === 1 ? 'song' : 'songs'
+                        } across ${library.documents.length} imported ${
+                          library.documents.length === 1 ? 'PDF' : 'PDFs'
+                        }.`}
+                  </p>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={isReadOnly}
+                      onClick={() => void handleImportPdf()}
+                    >
+                      Import PDF
+                    </button>
+                    {library.documents.length > 0 && (
                       <button
                         type="button"
                         className="btn"
-                        disabled={!manualPath.trim()}
-                        onClick={() => void openLibraryPath(manualPath)}
+                        disabled={isReadOnly}
+                        onClick={() => setEditorState({ mode: 'create' })}
                       >
-                        Open
+                        Add Song from Existing PDF
                       </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : !selectedSong ? (
-              <div className="center-card" data-testid="empty-selection">
-                <h2>{library.songs.length === 0 ? 'Your library is ready' : 'Select a song'}</h2>
-                <p className="muted">
-                  {library.songs.length === 0
-                    ? 'Import a single-song PDF or a songbook to add your first song.'
-                    : `This library has ${library.songs.length} ${
-                        library.songs.length === 1 ? 'song' : 'songs'
-                      } across ${library.documents.length} imported ${
-                        library.documents.length === 1 ? 'PDF' : 'PDFs'
-                      }.`}
-                </p>
-                <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={isReadOnly}
-                    onClick={() => void handleImportPdf()}
-                  >
-                    Import PDF
-                  </button>
-                  {library.documents.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={isReadOnly}
-                      onClick={() => setEditorState({ mode: 'create' })}
-                    >
-                      Add Song from Existing PDF
-                    </button>
-                  )}
-                </div>
-              </div>
-            ) : (
-              <div className="song-detail" data-testid="song-detail">
-                <div className="song-detail-header">
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <h1>{selectedSong.title}</h1>
-                      {selectedSong.archived && (
-                        <span className="badge badge-archived">Archived</span>
-                      )}
-                    </div>
-                    {selectedSong.artist && (
-                      <div className="muted" style={{ fontSize: 16, marginTop: 2 }}>
-                        {selectedSong.artist}
-                      </div>
                     )}
                   </div>
-                  <div className="song-detail-actions">
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={isReadOnly}
-                      onClick={() => setEditorState({ mode: 'edit', song: selectedSong })}
-                    >
-                      Edit Song
-                    </button>
-                    <button
-                      type="button"
-                      className="btn"
-                      disabled={isReadOnly}
-                      onClick={() => void handleToggleArchive(selectedSong)}
-                    >
-                      {selectedSong.archived ? 'Unarchive' : 'Archive'}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger"
-                      disabled={isReadOnly || songHasHistory}
-                      title={
-                        songHasHistory
-                          ? 'Songs with practice history cannot be permanently deleted; archive instead.'
-                          : 'Permanently delete this song'
-                      }
-                      onClick={() => setDeleteConfirmSong(selectedSong)}
-                    >
-                      Delete
-                    </button>
-                  </div>
                 </div>
-
-                <div className="detail-grid">
-                  <div className="detail-card">
-                    <div className="detail-label">PDF Pages</div>
-                    <div className="detail-value">
-                      {selectedSong.attachments[0]
-                        ? `Pages ${selectedSong.attachments[0].startPage}–${selectedSong.attachments[0].endPage} (${
-                            selectedSong.attachments[0].endPage -
-                            selectedSong.attachments[0].startPage +
-                            1
-                          } pages)`
-                        : 'None'}
-                    </div>
-                    {selectedDocument && (
-                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                        {selectedDocument.originalFileName} ({selectedDocument.storedRelativePath})
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="detail-card">
-                    <div className="detail-label">Key &amp; Scale</div>
-                    <div className="detail-value">
-                      {selectedSong.key ? `${selectedSong.key.tonic} ${scaleName}` : 'Not set'}
-                    </div>
-                  </div>
-
-                  <div className="detail-card">
-                    <div className="detail-label">Tuning &amp; Capo</div>
-                    <div className="detail-value">
-                      {tuningMeta ? tuningMeta.name : selectedSong.tuningId ?? 'Not set'}
-                      {selectedSong.capo > 0 ? ` · Capo ${selectedSong.capo}` : ''}
-                    </div>
-                    {tuningMeta && (
-                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                        {tuningMeta.notes}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="detail-card">
-                    <div className="detail-label">Tempo &amp; Time</div>
-                    <div className="detail-value">
-                      {selectedSong.targetBpm ? `${selectedSong.targetBpm} BPM` : 'No target'}
-                      {selectedSong.timeSignature
-                        ? ` · ${selectedSong.timeSignature.beats}/${selectedSong.timeSignature.unit}`
-                        : ''}
-                    </div>
-                  </div>
-                </div>
-
-                {selectedSong.sections.length > 0 && (
-                  <div className="detail-card">
-                    <div className="detail-label" style={{ marginBottom: 8 }}>
-                      Sections
-                    </div>
-                    <table className="sections-table">
-                      <thead>
-                        <tr>
-                          <th>Name</th>
-                          <th>Page</th>
-                          <th>Target BPM</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {selectedSong.sections.map((sec) => (
-                          <tr key={sec.id}>
-                            <td>{sec.name}</td>
-                            <td>{sec.page != null ? `Page ${sec.page}` : '—'}</td>
-                            <td>{sec.targetBpm != null ? `${sec.targetBpm} BPM` : '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {selectedSong.notes && (
-                  <div className="detail-card">
-                    <div className="detail-label">Notes</div>
-                    <div style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{selectedSong.notes}</div>
-                  </div>
-                )}
-
-                <div className="reader-placeholder">
-                  <strong>PDF reader placeholder</strong>
-                  <div style={{ marginTop: 4 }}>
-                    The PDF reader for pages{' '}
-                    {selectedSong.attachments[0]
-                      ? `${selectedSong.attachments[0].startPage}–${selectedSong.attachments[0].endPage}`
-                      : ''}{' '}
-                    is not available yet.
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </main>
       </div>
 
@@ -675,9 +576,10 @@ export const App: React.FC = () => {
               <span className="muted">Section:</span>
               <select
                 className="select"
+                aria-label="Section"
                 style={{ width: 'auto', padding: '2px 8px' }}
                 value={selectedSectionId}
-                onChange={(e) => setSelectedSectionId(e.target.value)}
+                onChange={(e) => handleSelectSection(e.target.value)}
               >
                 <option value="">Whole song</option>
                 {selectedSong.sections.map((sec) => (

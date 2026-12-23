@@ -1,9 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+import { openLibraryPdf } from '../lib/pdfLoader';
 
 interface PdfThumbnailPickerProps {
   documentId: string;
@@ -122,19 +119,17 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+    let handle: { doc: PDFDocumentProxy; destroy: () => Promise<void> } | null = null;
 
     async function load() {
       try {
-        const bytes = await window.guitarToolbox.readDocumentPdfBytes(documentId);
-        if (cancelled) return;
-        loadingTask = pdfjsLib.getDocument({ data: bytes });
-        const loadedDoc = await loadingTask.promise;
+        const opened = await openLibraryPdf(documentId);
         if (cancelled) {
-          await loadingTask.destroy();
+          await opened.destroy();
           return;
         }
-        setLoadedState({ docId: documentId, pdfDoc: loadedDoc, error: null });
+        handle = opened;
+        setLoadedState({ docId: documentId, pdfDoc: opened.doc, error: null });
       } catch (err) {
         if (!cancelled) {
           setLoadedState({
@@ -149,8 +144,8 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
     void load();
     return () => {
       cancelled = true;
-      if (loadingTask) {
-        void loadingTask.destroy();
+      if (handle) {
+        void handle.destroy();
       }
     };
   }, [documentId]);
