@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { formatUserError } from '../core/errorFormat';
 import type {
   CreateSongInput,
@@ -95,6 +96,7 @@ export const App: React.FC = () => {
 
   // UI state
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const libraryButtonRef = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SongSortBy>('title');
   const [includeArchived, setIncludeArchived] = useState(false);
@@ -1150,6 +1152,31 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleLibraryButtonClick = () => {
+    // The button moves when the library opens or closes, so render first, then keep focus on it
+    flushSync(() => setSidebarOpen((open) => !open));
+    libraryButtonRef.current?.focus();
+  };
+
+  // Shown in one place at a time: sidebar header, reader toolbar, or top left of the main area
+  const libraryButtonLabel = sidebarOpen ? 'Hide library' : 'Show library';
+  const libraryButton = (
+    <button
+      ref={libraryButtonRef}
+      type="button"
+      className="btn btn-sm btn-library"
+      aria-label={libraryButtonLabel}
+      aria-expanded={sidebarOpen}
+      title={`${libraryButtonLabel} (L)`}
+      onClick={handleLibraryButtonClick}
+    >
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" aria-hidden>
+        <rect x="2" y="3" width="14" height="12" rx="2.5" strokeWidth="1.5" />
+        <path d="M7 3v12" strokeWidth="1.5" />
+      </svg>
+    </button>
+  );
+
   return (
     <div className="app-shell">
       <div className="app-workspace">
@@ -1157,6 +1184,7 @@ export const App: React.FC = () => {
           <aside className="sidebar" aria-label="Library">
             <div className="sidebar-header">
               <div className="sidebar-title-row">
+                {libraryButton}
                 <h2 className="sidebar-title">Library ({library.songs.length})</h2>
                 {library.documents.length === 0 ? (
                   <button
@@ -1474,8 +1502,13 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {library && !sidebarOpen && !selectedSong && (
+            <div className="main-top-left">{libraryButton}</div>
+          )}
+
           {library && selectedSong ? (
             <PdfReader
+              toolbarStart={sidebarOpen ? undefined : libraryButton}
               key={selectedSong.id}
               song={selectedSong}
               document={selectedDocument}
@@ -1684,19 +1717,6 @@ export const App: React.FC = () => {
 
       <footer className="bottom-bar">
         <div className="bottom-bar-group">
-          {library && (
-            <>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setSidebarOpen((v) => !v)}
-                title="Show or hide library (L)"
-              >
-                {sidebarOpen ? 'Hide Library' : 'Show Library'}
-              </button>
-              <div className="bottom-divider" />
-            </>
-          )}
           <MetronomeBar
             config={metronomeConfig}
             running={metronomeRunning}

@@ -125,9 +125,9 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     // Blur input and press L -> hides sidebar, press L again -> shows sidebar
     await pageA.getByTestId('page-indicator').click();
     await pageA.keyboard.press('l');
-    await expect(pageA.getByLabel('Library')).not.toBeVisible();
+    await expect(pageA.getByRole('complementary', { name: 'Library' })).not.toBeVisible();
     await pageA.keyboard.press('l');
-    await expect(pageA.getByLabel('Library')).toBeVisible();
+    await expect(pageA.getByRole('complementary', { name: 'Library' })).toBeVisible();
 
     // Archive Song Three and verify hidden until "Archived" checked
     await songList.getByText('Song Three').click();
@@ -530,6 +530,124 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
     await item('Gamma', 'Delete').click();
     await deleteDialog.getByRole('button', { name: 'Delete Permanently' }).click();
     await expect(row('Gamma')).toHaveCount(0);
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Library button: hides and shows the library with and without a song, and keeps focus', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-e2e-toggle-'));
+  const libraryDir = path.join(tmpRoot, 'Library');
+  const pdfPath = path.join(tmpRoot, 'Book.pdf');
+  await createSamplePdf(pdfPath, 2, 'Book');
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    const sidebar = page.getByRole('complementary', { name: 'Library' });
+    const libraryButton = page.getByRole('button', { name: /^(Hide|Show) library$/ });
+    const hideButton = sidebar.getByRole('button', { name: 'Hide library' });
+    const showButton = page.getByRole('main').getByRole('button', { name: 'Show library' });
+    const readerShowButton = page
+      .getByTestId('pdf-reader')
+      .getByRole('button', { name: 'Show library' });
+
+    // No button until a library is open
+    await expect(page.getByTestId('welcome-card')).toBeVisible();
+    await expect(libraryButton).toHaveCount(0);
+
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await api.createSong({
+        title: 'Toggle Tune',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 },
+        ],
+        capo: 0,
+        targetBpm: 90,
+        timeSignature: { beats: 4, unit: 4 },
+        sections: [],
+        notes: '',
+      });
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+
+    // No song open: by keyboard, focus follows the button both ways
+    await expect(hideButton).toHaveAttribute('aria-expanded', 'true');
+    await expect(hideButton).toHaveAttribute('title', 'Hide library (L)');
+    await hideButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(sidebar).not.toBeVisible();
+    await expect(libraryButton).toHaveCount(1);
+    await expect(showButton).toBeFocused();
+    await expect(showButton).toHaveAttribute('aria-expanded', 'false');
+    await page.keyboard.press('Enter');
+    await expect(sidebar).toBeVisible();
+    await expect(hideButton).toBeFocused();
+
+    // Still usable below a warning banner
+    const now = new Date().toISOString();
+    await fs.writeFile(
+      path.join(libraryDir, 'lock.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: 'other-computer-id',
+        hostname: 'Other-PC',
+        platform: 'win32',
+        acquiredAt: now,
+        refreshedAt: now,
+      }),
+      'utf8'
+    );
+    await page.evaluate(async () => {
+      await window.guitarToolbox.simulatePowerResume?.();
+    });
+    await expect(page.getByTestId('read-only-banner')).toBeVisible();
+    await hideButton.click();
+    await showButton.click();
+    await expect(sidebar).toBeVisible();
+
+    // Song open: the button moves to the reader toolbar
+    await page.getByTestId('song-list').getByText('Toggle Tune').click();
+    await hideButton.click();
+    await expect(sidebar).not.toBeVisible();
+    await expect(libraryButton).toHaveCount(1);
+    await expect(readerShowButton).toBeFocused();
+    await readerShowButton.click();
+    await expect(sidebar).toBeVisible();
+
+    // L doesn't move focus to the button
+    await page.getByTestId('page-indicator').click();
+    await page.keyboard.press('l');
+    await expect(readerShowButton).toBeVisible();
+    await expect(readerShowButton).not.toBeFocused();
+
+    await readerShowButton.click();
+    await expect(sidebar).toBeVisible();
+
+    // Read-only: every song menu item is off
+    await sidebar.getByRole('button', { name: 'Song actions' }).click();
+    for (const name of ['Edit', 'Archive', 'Delete']) {
+      await expect(sidebar.getByRole('button', { name, exact: true })).toBeDisabled();
+    }
+    await page.keyboard.press('Escape');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });

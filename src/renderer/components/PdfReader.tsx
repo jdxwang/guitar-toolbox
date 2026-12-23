@@ -36,6 +36,8 @@ interface PdfReaderProps {
   onEditSong: () => void;
   onToggleArchive: () => void;
   onRequestDelete: () => void;
+  /** Shown at the left of the toolbar, before the song title */
+  toolbarStart?: React.ReactNode;
 }
 
 const MAX_CACHE_ENTRIES = 10;
@@ -231,6 +233,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onEditSong,
   onToggleArchive,
   onRequestDelete,
+  toolbarStart,
 }) => {
   const attachment = song.attachments[0];
   const documentId = attachment?.documentId ?? '';
@@ -700,6 +703,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     <div className="reader-root" data-testid="pdf-reader">
       <div className="reader-toolbar">
         <div className="reader-toolbar-group" style={{ minWidth: 0 }}>
+          {toolbarStart}
           <span className="reader-song-title" title={song.title}>
             {song.title}
           </span>
