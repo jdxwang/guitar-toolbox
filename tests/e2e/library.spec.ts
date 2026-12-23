@@ -653,3 +653,141 @@ test('Library button: hides and shows the library with and without a song, and k
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Resizing the sidebar: drag, limits, reset, restart, small windows', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-e2e-resize-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const configPath = path.join(userData, 'config.json');
+  const pdfPath = path.join(tmpRoot, 'Book.pdf');
+  await createSamplePdf(pdfPath, 4, 'Book');
+
+  const launchApp = async () => {
+    const app = await electron.launch({
+      args: [path.resolve('.')],
+      env: {
+        ...process.env,
+        GUITAR_TOOLBOX_USER_DATA: userData,
+        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+      },
+    });
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    return { app, page };
+  };
+  const savedWidth = async () =>
+    (JSON.parse(await fs.readFile(configPath, 'utf8')) as { sidebarWidth: number }).sidebarWidth;
+
+  let { app, page } = await launchApp();
+  const sidebar = () => page.getByRole('complementary', { name: 'Library' });
+  const handle = () => page.getByRole('separator', { name: 'Resize library' });
+  const shownWidth = async () => (await sidebar().boundingBox())!.width;
+  const widestAllowed = () => page.evaluate(() => Math.min(600, Math.floor(innerWidth / 2)));
+  const resizeWindow = (width: number, height: number) =>
+    app.evaluate(
+      ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size[0]!, size[1]!),
+      [width, height]
+    );
+  const startDrag = async () => {
+    const box = (await handle().boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    return { x, y };
+  };
+
+  try {
+    await page.getByLabel('Or enter a library folder path').fill(path.join(tmpRoot, 'Library'));
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await api.createSong({
+        title: 'Resize Tune',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 4 },
+        ],
+        capo: 0,
+        targetBpm: 90,
+        timeSignature: { beats: 4, unit: 4 },
+        sections: [],
+        notes: '',
+      });
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+    await page.getByTestId('song-list').getByText('Resize Tune').click();
+    const pageIndicator = page.getByTestId('page-indicator');
+    await expect(pageIndicator).toHaveText('Page 1 of 4');
+    expect(await shownWidth()).toBe(310);
+
+    // Drag: follows the pointer, and saves on release
+    let start = await startDrag();
+    await page.mouse.move(start.x + 90, start.y, { steps: 5 });
+    await expect.poll(shownWidth).toBe(400);
+    expect(await savedWidth()).toBe(310);
+    await page.mouse.up();
+    await expect.poll(savedWidth).toBe(400);
+
+    // Dragging doesn't take over the page keys
+    await page.keyboard.press('ArrowRight');
+    await expect(pageIndicator).toHaveText('Page 2 of 4');
+    expect(await shownWidth()).toBe(400);
+
+    // The width survives hiding the library
+    await page.keyboard.press('l');
+    await expect(sidebar()).not.toBeVisible();
+    await page.keyboard.press('l');
+    expect(await shownWidth()).toBe(400);
+
+    // Stops at both limits; the header still fits on one line at the narrowest
+    start = await startDrag();
+    await page.mouse.move(start.x + 900, start.y, { steps: 5 });
+    await expect.poll(shownWidth).toBe(await widestAllowed());
+    await page.mouse.move(0, start.y, { steps: 5 });
+    await expect.poll(shownWidth).toBe(260);
+    await page.mouse.up();
+    await expect.poll(savedWidth).toBe(260);
+    expect((await sidebar().getByRole('heading').boundingBox())!.height).toBeLessThan(30);
+    await expect(
+      sidebar().getByRole('button', { name: 'Add song', exact: true })
+    ).toBeInViewport({ ratio: 1 });
+
+    // Double-click resets
+    await handle().dblclick();
+    await expect.poll(shownWidth).toBe(310);
+    await expect.poll(savedWidth).toBe(310);
+
+    // Restart with the widest saved width, in the smallest window
+    await app.close();
+    const config = JSON.parse(await fs.readFile(configPath, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(configPath, JSON.stringify({ ...config, sidebarWidth: 600 }), 'utf8');
+    ({ app, page } = await launchApp());
+    await page.getByTestId('song-list').getByText('Resize Tune').click();
+    await resizeWindow(1024, 680);
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(1024);
+    await expect.poll(shownWidth).toBe(await page.evaluate(() => innerWidth / 2));
+
+    // Every toolbar button is still fully visible
+    const toolbarButtons = page.locator('.reader-toolbar button');
+    expect(await toolbarButtons.count()).toBeGreaterThan(8);
+    for (const button of await toolbarButtons.all()) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+
+    // Pushing against the small window's limit keeps the wider saved width, which comes back
+    start = await startDrag();
+    await page.mouse.move(start.x + 50, start.y, { steps: 3 });
+    await page.mouse.up();
+    expect(await savedWidth()).toBe(600);
+    await resizeWindow(1300, 760);
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(1024);
+    await expect.poll(shownWidth).toBe(await widestAllowed());
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

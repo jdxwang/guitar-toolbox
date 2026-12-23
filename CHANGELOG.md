@@ -6,9 +6,21 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ### Added
 
+- **Song menu:** edit, archive or delete a song from the library without opening it. Use the ⋯ button or right-click the song.
+- **Resizable library:** drag the edge of the library to change its width, or double-click it to reset. Each computer remembers its own width.
 - **Automated checks:** every pull request and push to `main` is tested on Windows and Mac, and dependencies are audited weekly.
 - **Automated releases:** pushing a version tag tests and builds the app, then creates a draft release. Downloads built this way come with an attestation, so you can verify they came from this repo.
 - **Dependency updates:** Dependabot proposes npm and GitHub Actions updates monthly.
+
+### Changed
+
+- **Adding songs:** one + button replaces Import PDF and + Song in the library.
+- **Hiding the library:** the button is now an icon at the top left. `L` still works.
+- The reader's toolbar buttons wrap onto another line when space is tight.
+
+### Fixed
+
+- Deleting a song during practice could leave a practice record for "Unknown song". You now need to stop the timer and save or discard the session first.
 
 ## [0.1.0] - 2026-12-23
 

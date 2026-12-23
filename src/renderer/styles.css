@@ -79,14 +79,32 @@ textarea {
 
 /* Sidebar */
 .sidebar {
-  width: 310px;
+  position: relative;
+  flex-shrink: 0;
   min-width: 260px;
-  max-width: 380px;
+  max-width: min(600px, 50vw);
   background: var(--surface);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+/* Mostly outside the sidebar, so it doesn't cover the song list's scrollbar */
+.sidebar-resizer {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  right: -7px;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar-resizer:hover,
+.sidebar-resizer:active {
+  border-left: 2px solid var(--accent);
 }
 
 .sidebar-header {
@@ -710,6 +728,7 @@ textarea {
 
 .reader-toolbar-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }

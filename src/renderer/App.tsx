@@ -26,6 +26,7 @@ import {
   type MetronomeConfig,
   type MetronomeSubdivision,
 } from '../core/metronome';
+import { SIDEBAR_DEFAULT_WIDTH } from '../core/constants';
 import { docPageToSongPage } from '../core/pdfReader';
 import {
   extractDraftsFromRecovery,
@@ -55,6 +56,7 @@ import { MetronomeSettingsPanel } from './components/MetronomeSettingsPanel';
 import { PdfReader } from './components/PdfReader';
 import { PracticeHistoryModal } from './components/PracticeHistoryModal';
 import { PracticeSaveModal } from './components/PracticeSaveModal';
+import { SidebarResizer } from './components/SidebarResizer';
 import { SongEditorModal } from './components/SongEditorModal';
 import { MetronomeAudioEngine, type VisualBeatState } from './lib/metronomeAudio';
 
@@ -96,6 +98,7 @@ export const App: React.FC = () => {
 
   // UI state
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const libraryButtonRef = useRef<HTMLButtonElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SongSortBy>('title');
@@ -335,6 +338,7 @@ export const App: React.FC = () => {
         setTheme(cfg.theme);
         setVolume(cfg.volume);
         setStartTimerWithMetronome(cfg.startTimerWithMetronome);
+        setSidebarWidth(cfg.sidebarWidth);
         if (cfg.libraryPath) {
           setManualPath(cfg.libraryPath);
           const result = await window.guitarToolbox.openLibrary(cfg.libraryPath, {
@@ -1181,7 +1185,7 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <div className="app-workspace">
         {library && sidebarOpen && (
-          <aside className="sidebar" aria-label="Library">
+          <aside className="sidebar" aria-label="Library" style={{ width: sidebarWidth }}>
             <div className="sidebar-header">
               <div className="sidebar-title-row">
                 {libraryButton}
@@ -1334,6 +1338,11 @@ export const App: React.FC = () => {
                 })
               )}
             </div>
+            <SidebarResizer
+              width={sidebarWidth}
+              onChange={setSidebarWidth}
+              onSave={(width) => void window.guitarToolbox.setSidebarWidth(width).catch(() => {})}
+            />
           </aside>
         )}
 

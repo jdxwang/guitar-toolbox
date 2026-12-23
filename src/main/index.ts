@@ -13,6 +13,7 @@ import {
 import {
   RecoverySnapshotSchema,
   SafeIdSchema,
+  SidebarWidthSchema,
   SongViewStateSchema,
   type PracticeRecord,
 } from '../core/schemas';
@@ -382,6 +383,7 @@ function registerIpcHandlers(): void {
       theme: cfg.theme,
       volume: cfg.volume,
       startTimerWithMetronome: cfg.startTimerWithMetronome,
+      sidebarWidth: cfg.sidebarWidth,
     };
   });
 
@@ -394,6 +396,7 @@ function registerIpcHandlers(): void {
       theme: updated.theme,
       volume: updated.volume,
       startTimerWithMetronome: updated.startTimerWithMetronome,
+      sidebarWidth: updated.sidebarWidth,
     };
   });
 
@@ -406,6 +409,7 @@ function registerIpcHandlers(): void {
       theme: updated.theme,
       volume: updated.volume,
       startTimerWithMetronome: updated.startTimerWithMetronome,
+      sidebarWidth: updated.sidebarWidth,
     };
   });
 
@@ -421,7 +425,13 @@ function registerIpcHandlers(): void {
       theme: updated.theme,
       volume: updated.volume,
       startTimerWithMetronome: updated.startTimerWithMetronome,
+      sidebarWidth: updated.sidebarWidth,
     };
+  });
+
+  ipcMain.handle('app:setSidebarWidth', async (_event, rawWidth: unknown) => {
+    const sidebarWidth = SidebarWidthSchema.parse(rawWidth);
+    await getConfigStore().update((curr) => ({ ...curr, sidebarWidth }));
   });
 
   ipcMain.handle('library:chooseFolder', async () => {
