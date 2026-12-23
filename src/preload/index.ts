@@ -1,10 +1,16 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CreateSongInput, GuitarToolboxApi, UpdateSongInput } from '../core/ipc';
+import type {
+  CreateSongInput,
+  GuitarToolboxApi,
+  SaveMetronomePresetInput,
+  UpdateSongInput,
+} from '../core/ipc';
 import type { StoredSongViewState } from '../core/schemas';
 
 const api: GuitarToolboxApi = {
   getAppConfig: () => ipcRenderer.invoke('app:getConfig'),
   setTheme: (theme: 'light' | 'dark') => ipcRenderer.invoke('app:setTheme', theme),
+  setVolume: (volume: number) => ipcRenderer.invoke('app:setVolume', volume),
   chooseLibraryFolder: () => ipcRenderer.invoke('library:chooseFolder'),
   openLibrary: (libraryPath: string, options?: { force?: boolean }) =>
     ipcRenderer.invoke('library:open', libraryPath, options),
@@ -40,6 +46,12 @@ const api: GuitarToolboxApi = {
   setSongArchived: (songId: string, archived: boolean) =>
     ipcRenderer.invoke('song:setArchived', songId, archived),
   deleteSong: (songId: string) => ipcRenderer.invoke('song:delete', songId),
+  saveMetronomePreset: (input: SaveMetronomePresetInput) =>
+    ipcRenderer.invoke('metronome:savePreset', input),
+  renameMetronomePreset: (presetId: string, name: string) =>
+    ipcRenderer.invoke('metronome:renamePreset', presetId, name),
+  deleteMetronomePreset: (presetId: string) =>
+    ipcRenderer.invoke('metronome:deletePreset', presetId),
 };
 
 contextBridge.exposeInMainWorld('guitarToolbox', api);

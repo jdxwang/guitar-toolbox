@@ -4,10 +4,23 @@ import type {
   LibraryLock,
   LibraryMeta,
   LibrarySettings,
+  MetronomePreset,
   SongRecord,
   StoredSongViewState,
 } from './schemas';
-import { PdfAttachmentSchema, SectionSchema, SongKeySchema, TimeSignatureSchema } from './schemas';
+import {
+  AccentSoundIdSchema,
+  BeatAccentSchema,
+  ClickSoundIdSchema,
+  MetronomeBeatUnitSchema,
+  MetronomeSubdivisionSchema,
+  MutedBarsConfigSchema,
+  PdfAttachmentSchema,
+  SectionSchema,
+  SongKeySchema,
+  SpeedTrainerConfigSchema,
+  TimeSignatureSchema,
+} from './schemas';
 
 export interface DamagedFileReport {
   relativePath: string;
@@ -23,6 +36,7 @@ export interface LibraryState {
   damagedFiles: DamagedFileReport[];
   readOnlyReason: string | null;
   songIdsWithHistory: string[];
+  lastPractisedBpmBySongId: Record<string, number>;
 }
 
 export type OpenLibraryResult =
@@ -58,15 +72,33 @@ export const UpdateSongInputSchema = CreateSongInputSchema.extend({
 });
 export type UpdateSongInput = z.infer<typeof UpdateSongInputSchema>;
 
+export const SaveMetronomePresetInputSchema = z.object({
+  id: z.string().min(1).optional(),
+  name: z.string().trim().min(1).max(80),
+  bpm: z.number().int().min(20).max(300),
+  timeSignature: TimeSignatureSchema,
+  beatUnit: MetronomeBeatUnitSchema,
+  accents: z.array(BeatAccentSchema).min(1).max(16),
+  subdivision: MetronomeSubdivisionSchema,
+  countInBars: z.number().int().min(0).max(4),
+  speedTrainer: SpeedTrainerConfigSchema,
+  mutedBars: MutedBarsConfigSchema,
+  clickSound: ClickSoundIdSchema,
+  accentSound: AccentSoundIdSchema,
+});
+export type SaveMetronomePresetInput = z.infer<typeof SaveMetronomePresetInputSchema>;
+
 export interface AppConfigSnapshot {
   deviceId: string;
   libraryPath: string | null;
   theme: 'light' | 'dark';
+  volume: number;
 }
 
 export interface GuitarToolboxApi {
   getAppConfig: () => Promise<AppConfigSnapshot>;
   setTheme: (theme: 'light' | 'dark') => Promise<AppConfigSnapshot>;
+  setVolume: (volume: number) => Promise<AppConfigSnapshot>;
   chooseLibraryFolder: () => Promise<string | null>;
   openLibrary: (libraryPath: string, options?: { force?: boolean }) => Promise<OpenLibraryResult>;
   reloadLibrary: () => Promise<OpenLibraryResult>;
@@ -85,4 +117,7 @@ export interface GuitarToolboxApi {
   updateSong: (input: UpdateSongInput) => Promise<SongRecord>;
   setSongArchived: (songId: string, archived: boolean) => Promise<SongRecord>;
   deleteSong: (songId: string) => Promise<void>;
+  saveMetronomePreset: (input: SaveMetronomePresetInput) => Promise<MetronomePreset[]>;
+  renameMetronomePreset: (presetId: string, name: string) => Promise<MetronomePreset[]>;
+  deleteMetronomePreset: (presetId: string) => Promise<MetronomePreset[]>;
 }

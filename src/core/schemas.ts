@@ -17,10 +17,53 @@ export const CustomTuningSchema = z.object({
   writtenShift: z.number().int().min(-12).max(12).default(0),
 });
 
+export const TimeSignatureSchema = z.object({
+  beats: z.number().int().min(1).max(16),
+  unit: z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)]),
+});
+export type TimeSignature = z.infer<typeof TimeSignatureSchema>;
+
+export const BeatAccentSchema = z.enum(['accent', 'normal', 'silent']);
+export const MetronomeBeatUnitSchema = z.enum(['bottom', 'dotted-quarter']);
+export const MetronomeSubdivisionSchema = z.enum(['none', '2', '3', '4', 'swing']);
+export const ClickSoundIdSchema = z.enum(['woodblock', 'click', 'beep']);
+export const AccentSoundIdSchema = z.enum(['high-woodblock', 'bell', 'rim', 'high-beep']);
+
+export const SpeedTrainerConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  startBpm: z.number().int().min(20).max(300).default(80),
+  endBpm: z.number().int().min(20).max(300).default(120),
+  stepBpm: z.number().int().min(1).max(50).default(5),
+  barsPerStep: z.number().int().min(1).max(64).default(4),
+  endBehavior: z.enum(['hold', 'stop']).default('hold'),
+});
+
+export const MutedBarsConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  playBars: z.number().int().min(1).max(32).default(2),
+  muteBars: z.number().int().min(1).max(32).default(1),
+});
+
+export const MetronomePresetSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  bpm: z.number().int().min(20).max(300),
+  timeSignature: TimeSignatureSchema,
+  beatUnit: MetronomeBeatUnitSchema.default('bottom'),
+  accents: z.array(BeatAccentSchema).min(1).max(16),
+  subdivision: MetronomeSubdivisionSchema.default('none'),
+  countInBars: z.number().int().min(0).max(4).default(0),
+  speedTrainer: SpeedTrainerConfigSchema,
+  mutedBars: MutedBarsConfigSchema,
+  clickSound: ClickSoundIdSchema.default('woodblock'),
+  accentSound: AccentSoundIdSchema.default('high-woodblock'),
+});
+export type MetronomePreset = z.infer<typeof MetronomePresetSchema>;
+
 export const SettingsSchema = z.object({
   schemaVersion: SchemaVersionSchema,
   customTunings: z.array(CustomTuningSchema).default([]),
-  metronomePresets: z.array(z.record(z.string(), z.unknown())).default([]),
+  metronomePresets: z.array(MetronomePresetSchema).default([]),
   updatedAt: z.string().datetime(),
 });
 export type LibrarySettings = z.infer<typeof SettingsSchema>;
@@ -64,12 +107,6 @@ export const SongKeySchema = z.object({
   scaleId: z.string().min(1),
 });
 export type SongKey = z.infer<typeof SongKeySchema>;
-
-export const TimeSignatureSchema = z.object({
-  beats: z.number().int().min(1).max(16),
-  unit: z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)]),
-});
-export type TimeSignature = z.infer<typeof TimeSignatureSchema>;
 
 export const SectionSchema = z.object({
   id: z.string().min(1),

@@ -5,11 +5,36 @@ import type {
   OpenLibraryResult,
   UpdateSongInput,
 } from '../core/ipc';
+import {
+  clampBpm,
+  createDefaultMetronomeConfig,
+  defaultAccentsForBeats,
+  getEffectiveBeatsPerBar,
+  normalizeAccents,
+  normalizeBeatUnit,
+  resolveSongInitialMetronome,
+  TapTempoTracker,
+  type AccentSoundId,
+  type BeatAccent,
+  type ClickSoundId,
+  type MetronomeBeatUnit,
+  type MetronomeConfig,
+  type MetronomeSubdivision,
+} from '../core/metronome';
 import { docPageToSongPage } from '../core/pdfReader';
-import type { DocumentRecord, LibraryLock, SongRecord } from '../core/schemas';
+import type {
+  DocumentRecord,
+  LibraryLock,
+  MetronomePreset,
+  SongRecord,
+  TimeSignature,
+} from '../core/schemas';
 import { filterAndSortSongs, type SongSortBy } from '../core/songFilter';
+import { MetronomeBar } from './components/MetronomeBar';
+import { MetronomeSettingsPanel } from './components/MetronomeSettingsPanel';
 import { PdfReader } from './components/PdfReader';
 import { SongEditorModal } from './components/SongEditorModal';
+import { MetronomeAudioEngine, type VisualBeatState } from './lib/metronomeAudio';
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -52,6 +77,46 @@ export const App: React.FC = () => {
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [damagedExpanded, setDamagedExpanded] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Metronome state
+  const [metronomeConfig, setMetronomeConfig] = useState<MetronomeConfig>(() =>
+    createDefaultMetronomeConfig()
+  );
+  const [metronomeRunning, setMetronomeRunning] = useState(false);
+  const [visualBeat, setVisualBeat] = useState<VisualBeatState | null>(null);
+  const [metronomePanelOpen, setMetronomePanelOpen] = useState(false);
+  const [volume, setVolume] = useState(0.8);
+  const engineRef = useRef<MetronomeAudioEngine | null>(null);
+  const tapTrackerRef = useRef<TapTempoTracker>(new TapTempoTracker());
+  const volumeSaveTimerRef = useRef<number | null>(null);
+
+  // Initialize Web Audio metronome engine once
+  useEffect(() => {
+    const engine = new MetronomeAudioEngine(createDefaultMetronomeConfig(), {
+      onBeat: (beat) => {
+        setVisualBeat(beat);
+      },
+      onRunningChange: (running, activeBpm) => {
+        setMetronomeRunning(running);
+        setMetronomeConfig((prev) =>
+          prev.bpm === activeBpm ? prev : { ...prev, bpm: activeBpm }
+        );
+      },
+    });
+    engineRef.current = engine;
+    return () => {
+      if (volumeSaveTimerRef.current !== null) {
+        window.clearTimeout(volumeSaveTimerRef.current);
+        volumeSaveTimerRef.current = null;
+      }
+      engine.destroy();
+      engineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setVolume(volume);
+  }, [volume]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -114,6 +179,7 @@ export const App: React.FC = () => {
         const cfg = await window.guitarToolbox.getAppConfig();
         if (!active) return;
         setTheme(cfg.theme);
+        setVolume(cfg.volume);
         if (cfg.libraryPath) {
           setManualPath(cfg.libraryPath);
           const result = await window.guitarToolbox.openLibrary(cfg.libraryPath);
@@ -134,20 +200,199 @@ export const App: React.FC = () => {
     };
   }, [handleOpenResult]);
 
-  // Keyboard shortcut: L toggles library sidebar (never while typing)
+  const handleChangeBpm = useCallback((nextBpm: number) => {
+    const clamped = clampBpm(nextBpm);
+    engineRef.current?.setBpm(clamped);
+    setMetronomeConfig((prev) => ({ ...prev, bpm: clamped }));
+  }, []);
+
+  const handleToggleMetronome = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (engine.isRunning()) {
+      engine.stop();
+    } else {
+      void engine.start();
+    }
+  }, []);
+
+  const handleTapTempo = useCallback(() => {
+    const tappedBpm = tapTrackerRef.current.tap(performance.now());
+    if (tappedBpm !== null) {
+      handleChangeBpm(tappedBpm);
+    }
+  }, [handleChangeBpm]);
+
+  const handleChangeTimeSignature = useCallback(
+    (ts: TimeSignature, beatUnit: MetronomeBeatUnit, accents: BeatAccent[]) => {
+      const normUnit = normalizeBeatUnit(ts, beatUnit);
+      const beats = getEffectiveBeatsPerBar(ts, normUnit);
+      const normAccents = normalizeAccents(beats, accents);
+      engineRef.current?.setTimeSignature(ts, normUnit, normAccents);
+      setMetronomeConfig((prev) => ({
+        ...prev,
+        timeSignature: ts,
+        beatUnit: normUnit,
+        accents: normAccents,
+      }));
+    },
+    []
+  );
+
+  const handleChangeAccents = useCallback((accents: BeatAccent[]) => {
+    engineRef.current?.updateOptions({ accents });
+    setMetronomeConfig((prev) => ({ ...prev, accents }));
+  }, []);
+
+  const handleChangeSubdivision = useCallback((subdivision: MetronomeSubdivision) => {
+    engineRef.current?.updateOptions({ subdivision });
+    setMetronomeConfig((prev) => ({ ...prev, subdivision }));
+  }, []);
+
+  const handleChangeCountIn = useCallback((countInBars: number) => {
+    engineRef.current?.updateOptions({ countInBars });
+    setMetronomeConfig((prev) => ({ ...prev, countInBars }));
+  }, []);
+
+  const handleChangeSpeedTrainer = useCallback(
+    (patch: Partial<MetronomeConfig['speedTrainer']>) => {
+      setMetronomeConfig((prev) => {
+        const nextTrainer = { ...prev.speedTrainer, ...patch };
+        engineRef.current?.updateOptions({ speedTrainer: nextTrainer });
+        return { ...prev, speedTrainer: nextTrainer };
+      });
+    },
+    []
+  );
+
+  const handleChangeMutedBars = useCallback(
+    (patch: Partial<MetronomeConfig['mutedBars']>) => {
+      setMetronomeConfig((prev) => {
+        const nextMuted = { ...prev.mutedBars, ...patch };
+        engineRef.current?.updateOptions({ mutedBars: nextMuted });
+        return { ...prev, mutedBars: nextMuted };
+      });
+    },
+    []
+  );
+
+  const handleChangeClickSound = useCallback((clickSound: ClickSoundId) => {
+    engineRef.current?.updateOptions({ clickSound });
+    setMetronomeConfig((prev) => ({ ...prev, clickSound }));
+  }, []);
+
+  const handleChangeAccentSound = useCallback((accentSound: AccentSoundId) => {
+    engineRef.current?.updateOptions({ accentSound });
+    setMetronomeConfig((prev) => ({ ...prev, accentSound }));
+  }, []);
+
+  const handleChangeVolume = useCallback((nextVolume: number) => {
+    const clamped = Math.max(0, Math.min(1, nextVolume));
+    setVolume(clamped);
+    engineRef.current?.setVolume(clamped);
+    if (volumeSaveTimerRef.current !== null) {
+      window.clearTimeout(volumeSaveTimerRef.current);
+    }
+    volumeSaveTimerRef.current = window.setTimeout(() => {
+      volumeSaveTimerRef.current = null;
+      void window.guitarToolbox.setVolume(clamped).catch(() => {});
+    }, 150);
+  }, []);
+
+  const handleLoadPreset = useCallback((preset: MetronomePreset) => {
+    const nextConfig: MetronomeConfig = {
+      bpm: preset.bpm,
+      timeSignature: preset.timeSignature,
+      beatUnit: preset.beatUnit,
+      accents: preset.accents,
+      subdivision: preset.subdivision,
+      countInBars: preset.countInBars,
+      speedTrainer: preset.speedTrainer,
+      mutedBars: preset.mutedBars,
+      clickSound: preset.clickSound,
+      accentSound: preset.accentSound,
+    };
+    engineRef.current?.applyConfig(nextConfig);
+    setMetronomeConfig(nextConfig);
+  }, []);
+
+  const handleSavePreset = useCallback(
+    async (name: string, existingId?: string) => {
+      const updatedPresets = await window.guitarToolbox.saveMetronomePreset({
+        id: existingId,
+        name,
+        bpm: metronomeConfig.bpm,
+        timeSignature: metronomeConfig.timeSignature,
+        beatUnit: metronomeConfig.beatUnit,
+        accents: metronomeConfig.accents,
+        subdivision: metronomeConfig.subdivision,
+        countInBars: metronomeConfig.countInBars,
+        speedTrainer: metronomeConfig.speedTrainer,
+        mutedBars: metronomeConfig.mutedBars,
+        clickSound: metronomeConfig.clickSound,
+        accentSound: metronomeConfig.accentSound,
+      });
+      setLibrary((prev) =>
+        prev
+          ? { ...prev, settings: { ...prev.settings, metronomePresets: updatedPresets } }
+          : prev
+      );
+    },
+    [metronomeConfig]
+  );
+
+  const handleRenamePreset = useCallback(async (presetId: string, name: string) => {
+    const updatedPresets = await window.guitarToolbox.renameMetronomePreset(presetId, name);
+    setLibrary((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, metronomePresets: updatedPresets } } : prev
+    );
+  }, []);
+
+  const handleDeletePreset = useCallback(async (presetId: string) => {
+    const updatedPresets = await window.guitarToolbox.deleteMetronomePreset(presetId);
+    setLibrary((prev) =>
+      prev ? { ...prev, settings: { ...prev.settings, metronomePresets: updatedPresets } } : prev
+    );
+  }, []);
+
+  // Keyboard shortcuts: L toggles library, Space toggles metronome, Up/Down adjusts BPM (±1 / Shift ±5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (editorState || lockPrompt || duplicateDocPrompt || deleteConfirmSong) return;
+      if (editorState || lockPrompt || newerSchemaPrompt || duplicateDocPrompt || deleteConfirmSong) {
+        return;
+      }
       if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
         setSidebarOpen((open) => !open);
+        return;
+      }
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        handleToggleMetronome();
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const delta = (e.shiftKey ? 5 : 1) * (e.key === 'ArrowUp' ? 1 : -1);
+        setMetronomeConfig((prev) => {
+          const nextBpm = clampBpm(prev.bpm + delta);
+          engineRef.current?.setBpm(nextBpm);
+          return { ...prev, bpm: nextBpm };
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editorState, lockPrompt, duplicateDocPrompt, deleteConfirmSong]);
+  }, [
+    editorState,
+    lockPrompt,
+    newerSchemaPrompt,
+    duplicateDocPrompt,
+    deleteConfirmSong,
+    handleToggleMetronome,
+  ]);
 
   const visibleSongs = useMemo(() => {
     if (!library) return [];
@@ -162,6 +407,33 @@ export const App: React.FC = () => {
     if (!library || !selectedSongId) return null;
     return library.songs.find((s) => s.id === selectedSongId) ?? null;
   }, [library, selectedSongId]);
+
+  const applySongToMetronome = useCallback(
+    (song: SongRecord, lib: LibraryState | null) => {
+      const lastPractisedBpm = lib?.lastPractisedBpmBySongId[song.id] ?? null;
+      const initial = resolveSongInitialMetronome(song, lastPractisedBpm);
+
+      if (initial.bpm !== undefined) {
+        engineRef.current?.setBpm(initial.bpm);
+      }
+      if (initial.timeSignature) {
+        const accents = defaultAccentsForBeats(initial.timeSignature.beats);
+        engineRef.current?.setTimeSignature(initial.timeSignature, 'bottom', accents);
+      }
+      if (initial.bpm !== undefined || initial.timeSignature) {
+        setMetronomeConfig((prev) => ({
+          ...prev,
+          bpm: initial.bpm ?? prev.bpm,
+          timeSignature: initial.timeSignature ?? prev.timeSignature,
+          beatUnit: initial.timeSignature ? 'bottom' : prev.beatUnit,
+          accents: initial.timeSignature
+            ? defaultAccentsForBeats(initial.timeSignature.beats)
+            : prev.accents,
+        }));
+      }
+    },
+    []
+  );
 
   const selectedDocument = useMemo(() => {
     if (!library || !selectedSong) return null;
@@ -219,6 +491,7 @@ export const App: React.FC = () => {
     setLibrary((prev) => (prev ? { ...prev, songs: [...prev.songs, created] } : prev));
     setSelectedSongId(created.id);
     setSelectedSectionId('');
+    applySongToMetronome(created, library);
     if (!addAnother) {
       setEditorState(null);
     }
@@ -379,6 +652,7 @@ export const App: React.FC = () => {
                       onClick={() => {
                         setSelectedSongId(song.id);
                         setSelectedSectionId('');
+                        applySongToMetronome(song, library);
                       }}
                     >
                       <div className="song-item-title-row">
@@ -560,6 +834,29 @@ export const App: React.FC = () => {
         </main>
       </div>
 
+      {metronomePanelOpen && (
+        <MetronomeSettingsPanel
+          config={metronomeConfig}
+          volume={volume}
+          presets={library?.settings.metronomePresets ?? []}
+          canEditPresets={Boolean(library && !isReadOnly)}
+          onChangeTimeSignature={handleChangeTimeSignature}
+          onChangeAccents={handleChangeAccents}
+          onChangeSubdivision={handleChangeSubdivision}
+          onChangeCountIn={handleChangeCountIn}
+          onChangeSpeedTrainer={handleChangeSpeedTrainer}
+          onChangeMutedBars={handleChangeMutedBars}
+          onChangeClickSound={handleChangeClickSound}
+          onChangeAccentSound={handleChangeAccentSound}
+          onChangeVolume={handleChangeVolume}
+          onLoadPreset={handleLoadPreset}
+          onSavePreset={handleSavePreset}
+          onRenamePreset={handleRenamePreset}
+          onDeletePreset={handleDeletePreset}
+          onClose={() => setMetronomePanelOpen(false)}
+        />
+      )}
+
       <footer className="bottom-bar">
         <div className="bottom-bar-group">
           {library && (
@@ -575,7 +872,16 @@ export const App: React.FC = () => {
               <div className="bottom-divider" />
             </>
           )}
-          <span className="muted">Metronome (coming soon)</span>
+          <MetronomeBar
+            config={metronomeConfig}
+            running={metronomeRunning}
+            visualBeat={visualBeat}
+            settingsOpen={metronomePanelOpen}
+            onToggleRunning={handleToggleMetronome}
+            onChangeBpm={handleChangeBpm}
+            onTapTempo={handleTapTempo}
+            onToggleSettings={() => setMetronomePanelOpen((open) => !open)}
+          />
           <div className="bottom-divider" />
           {selectedSong && selectedSong.sections.length > 0 ? (
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>

@@ -2,7 +2,11 @@ import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { CreateSongInputSchema, UpdateSongInputSchema } from '../core/ipc';
+import {
+  CreateSongInputSchema,
+  SaveMetronomePresetInputSchema,
+  UpdateSongInputSchema,
+} from '../core/ipc';
 import { SongViewStateSchema } from '../core/schemas';
 import { LibraryStore } from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
@@ -124,6 +128,7 @@ async function createWindow(): Promise<void> {
       webSecurity: true,
       allowRunningInsecureContent: false,
       webviewTag: false,
+      backgroundThrottling: false,
     },
   });
 
@@ -195,6 +200,7 @@ function registerIpcHandlers(): void {
       deviceId: cfg.deviceId,
       libraryPath: cfg.libraryPath,
       theme: cfg.theme,
+      volume: cfg.volume,
     };
   });
 
@@ -205,6 +211,18 @@ function registerIpcHandlers(): void {
       deviceId: updated.deviceId,
       libraryPath: updated.libraryPath,
       theme: updated.theme,
+      volume: updated.volume,
+    };
+  });
+
+  ipcMain.handle('app:setVolume', async (_event, rawVolume: unknown) => {
+    const volume = z.number().min(0).max(1).parse(rawVolume);
+    const updated = await getConfigStore().update((curr) => ({ ...curr, volume }));
+    return {
+      deviceId: updated.deviceId,
+      libraryPath: updated.libraryPath,
+      theme: updated.theme,
+      volume: updated.volume,
     };
   });
 
@@ -363,6 +381,25 @@ function registerIpcHandlers(): void {
     const songId = z.string().min(1).parse(rawSongId);
     const store = await getLibraryStore();
     await store.deleteSong(songId);
+  });
+
+  ipcMain.handle('metronome:savePreset', async (_event, rawInput: unknown) => {
+    const input = SaveMetronomePresetInputSchema.parse(rawInput);
+    const store = await getLibraryStore();
+    return store.saveMetronomePreset(input);
+  });
+
+  ipcMain.handle('metronome:renamePreset', async (_event, rawId: unknown, rawName: unknown) => {
+    const presetId = z.string().min(1).parse(rawId);
+    const name = z.string().trim().min(1).max(80).parse(rawName);
+    const store = await getLibraryStore();
+    return store.renameMetronomePreset(presetId, name);
+  });
+
+  ipcMain.handle('metronome:deletePreset', async (_event, rawId: unknown) => {
+    const presetId = z.string().min(1).parse(rawId);
+    const store = await getLibraryStore();
+    return store.deleteMetronomePreset(presetId);
   });
 }
 

@@ -1,0 +1,376 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  clampBpm,
+  createDefaultMetronomeConfig,
+  cycleBeatAccent,
+  getEffectiveBeatsPerBar,
+  getSubdivisionOffsets,
+  MetronomeScheduler,
+  resolveSongInitialMetronome,
+  supportsDottedQuarter,
+  TapTempoTracker,
+} from '../../src/core/metronome';
+import { LibraryStore } from '../../src/main/storage/libraryStore';
+
+describe('MetronomeScheduler accuracy & drift', () => {
+  it.each([20, 97, 120, 300])(
+    'stays within 1 ms of ideal over 10 minutes at %d BPM with zero missed or doubled clicks',
+    (bpm) => {
+      const config = {
+        ...createDefaultMetronomeConfig(),
+        bpm,
+        timeSignature: { beats: 4, unit: 4 as const },
+        subdivision: 'none' as const,
+        countInBars: 0,
+      };
+      const scheduler = new MetronomeScheduler(config);
+      const startTime = 1.234;
+      const durationSec = 600; // 10 minutes
+      scheduler.start(startTime);
+
+      const allClicks = [];
+      // Simulate 25 ms scheduler ticks with 150 ms lookahead across 10 full minutes
+      for (let t = startTime; t <= startTime + durationSec; t += 0.025) {
+        const res = scheduler.advanceUntil(t + 0.15);
+        allClicks.push(...res.clicks);
+      }
+
+      const clicksInWindow = allClicks.filter((c) => c.time <= startTime + durationSec + 1e-9);
+      const expectedCount = Math.floor((durationSec * bpm) / 60) + 1;
+      expect(clicksInWindow.length).toBe(expectedCount);
+
+      let maxErrorMs = 0;
+      for (let i = 0; i < clicksInWindow.length; i += 1) {
+        const click = clicksInWindow[i]!;
+        const ideal = startTime + (i * 60) / bpm;
+        const errMs = Math.abs(click.time - ideal) * 1000;
+        if (errMs > maxErrorMs) maxErrorMs = errMs;
+        if (i > 0) {
+          expect(click.time).toBeGreaterThan(clicksInWindow[i - 1]!.time);
+        }
+      }
+
+      expect(maxErrorMs).toBeLessThan(1.0);
+    }
+  );
+
+  it('does not miss or double clicks under irregular background timer jitter over 10 minutes', () => {
+    const bpm = 120;
+    const scheduler = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm,
+    });
+    const startTime = 10.0;
+    const durationSec = 600;
+    scheduler.start(startTime);
+
+    const clicks = [];
+    // Simulate variable wakeups (25ms, 60ms, 140ms, 450ms)
+    const steps = [0.025, 0.06, 0.14, 0.45, 0.025, 0.09];
+    let now = startTime;
+    let stepIdx = 0;
+    while (now <= startTime + durationSec) {
+      const res = scheduler.advanceUntil(now + 0.15);
+      clicks.push(...res.clicks);
+      now += steps[stepIdx % steps.length]!;
+      stepIdx += 1;
+    }
+    clicks.push(...scheduler.advanceUntil(startTime + durationSec).clicks);
+
+    const inWindow = clicks.filter((c) => c.time <= startTime + durationSec + 1e-9);
+    // 10 minutes at 120 BPM = 1200 intervals = 1201 clicks (t=0..600 inclusive)
+    expect(inWindow.length).toBe(1201);
+    for (let i = 1; i < inWindow.length; i += 1) {
+      const dt = inWindow[i]!.time - inWindow[i - 1]!.time;
+      expect(Math.abs(dt - 0.5)).toBeLessThan(1e-9);
+    }
+  });
+});
+
+describe('Time signatures, beat units, accents, and subdivisions', () => {
+  it('handles 4/4, 3/4, 7/8, and both 6/8 beat-unit options', () => {
+    // 4/4
+    expect(getEffectiveBeatsPerBar({ beats: 4, unit: 4 }, 'bottom')).toBe(4);
+    expect(supportsDottedQuarter({ beats: 4, unit: 4 })).toBe(false);
+
+    // 3/4
+    expect(getEffectiveBeatsPerBar({ beats: 3, unit: 4 }, 'bottom')).toBe(3);
+
+    // 7/8
+    expect(getEffectiveBeatsPerBar({ beats: 7, unit: 8 }, 'bottom')).toBe(7);
+    expect(supportsDottedQuarter({ beats: 7, unit: 8 })).toBe(false);
+
+    // 6/8 eighth-note (bottom) vs dotted-quarter
+    expect(supportsDottedQuarter({ beats: 6, unit: 8 })).toBe(true);
+    expect(supportsDottedQuarter({ beats: 9, unit: 8 })).toBe(true);
+    expect(supportsDottedQuarter({ beats: 12, unit: 8 })).toBe(true);
+    expect(getEffectiveBeatsPerBar({ beats: 6, unit: 8 }, 'bottom')).toBe(6);
+    expect(getEffectiveBeatsPerBar({ beats: 6, unit: 8 }, 'dotted-quarter')).toBe(2);
+    expect(getEffectiveBeatsPerBar({ beats: 9, unit: 8 }, 'dotted-quarter')).toBe(3);
+    expect(getEffectiveBeatsPerBar({ beats: 12, unit: 8 }, 'dotted-quarter')).toBe(4);
+
+    // Verify 6/8 dotted-quarter at 60 BPM emits 2 beats per bar, 1.0s apart
+    const sched = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm: 60,
+      timeSignature: { beats: 6, unit: 8 },
+      beatUnit: 'dotted-quarter',
+    });
+    sched.start(0);
+    const { clicks } = sched.advanceUntil(3.5);
+    expect(clicks.map((c) => [c.barNumber, c.beatIndex, Number(c.time.toFixed(3))])).toEqual([
+      [1, 0, 0],
+      [1, 1, 1],
+      [2, 0, 2],
+      [2, 1, 3],
+    ]);
+
+    // Verify 6/8 bottom (eighth) at 120 BPM emits 6 beats per bar, 0.5s apart
+    const schedEighth = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm: 120,
+      timeSignature: { beats: 6, unit: 8 },
+      beatUnit: 'bottom',
+    });
+    schedEighth.start(0);
+    const resEighth = schedEighth.advanceUntil(3.1);
+    expect(resEighth.clicks.filter((c) => c.barNumber === 1)).toHaveLength(6);
+    expect(resEighth.clicks[6]?.barNumber).toBe(2);
+    expect(resEighth.clicks[6]?.time).toBeCloseTo(3.0, 9);
+  });
+
+  it('schedules tempo changes on the next beat and signature changes on the next bar', () => {
+    const sched = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm: 60, // 1.0s per beat
+      timeSignature: { beats: 4, unit: 4 },
+    });
+    sched.start(0);
+
+    // Advance through beat 0 (t=0) and beat 1 (t=1)
+    const first = sched.advanceUntil(1.1);
+    expect(first.clicks.map((c) => c.time)).toEqual([0, 1]);
+
+    // Queue tempo change to 120 BPM (0.5s per beat) and signature change to 3/4 mid-bar
+    sched.setBpm(120);
+    sched.setTimeSignature({ beats: 3, unit: 4 }, 'bottom');
+
+    // Remaining beats of bar 1 (beat 2 at t=2.0, beat 3 at t=2.5) should still be 4/4,
+    // with beat 2 taking the new 120 BPM epoch so beat 3 lands at 2.5s!
+    // Bar 2 starts at t=3.0s in 3/4 (beats 0, 1, 2 at 3.0, 3.5, 4.0) and bar 3 starts at t=4.5s.
+    const rest = sched.advanceUntil(4.6);
+    expect(
+      rest.clicks.map((c) => ({
+        bar: c.barNumber,
+        beat: c.beatIndex,
+        beatsInBar: c.beatsInBar,
+        bpm: c.bpm,
+        t: Number(c.time.toFixed(3)),
+      }))
+    ).toEqual([
+      { bar: 1, beat: 2, beatsInBar: 4, bpm: 120, t: 2.0 },
+      { bar: 1, beat: 3, beatsInBar: 4, bpm: 120, t: 2.5 },
+      { bar: 2, beat: 0, beatsInBar: 3, bpm: 120, t: 3.0 },
+      { bar: 2, beat: 1, beatsInBar: 3, bpm: 120, t: 3.5 },
+      { bar: 2, beat: 2, beatsInBar: 3, bpm: 120, t: 4.0 },
+      { bar: 3, beat: 0, beatsInBar: 3, bpm: 120, t: 4.5 },
+    ]);
+  });
+
+  it('handles count-in, speed trainer (hold & stop), muted bars, accents, and subdivisions', () => {
+    // Subdivisions
+    expect(getSubdivisionOffsets('none')).toEqual([0]);
+    expect(getSubdivisionOffsets('2')).toEqual([0, 0.5]);
+    expect(getSubdivisionOffsets('3')).toEqual([0, 1 / 3, 2 / 3]);
+    expect(getSubdivisionOffsets('4')).toEqual([0, 0.25, 0.5, 0.75]);
+    expect(getSubdivisionOffsets('swing')).toEqual([0, 2 / 3]);
+    expect(cycleBeatAccent('accent')).toBe('normal');
+    expect(cycleBeatAccent('normal')).toBe('silent');
+    expect(cycleBeatAccent('silent')).toBe('accent');
+
+    // Count-in (1 bar) + Muted bars (play 1, mute 1) + silent beat 2 in 2/4
+    const mutedSched = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm: 60,
+      timeSignature: { beats: 2, unit: 4 },
+      accents: ['accent', 'silent'],
+      countInBars: 1,
+      mutedBars: { enabled: true, playBars: 1, muteBars: 1 },
+    });
+    mutedSched.start(0);
+    // 4 bars total (count-in bar -1, main bar 1 play, main bar 2 mute, main bar 3 play) = 8 beats (t=0..7)
+    const mRes = mutedSched.advanceUntil(7.1);
+    expect(
+      mRes.clicks.map((c) => ({
+        bar: c.barNumber,
+        countIn: c.isCountIn,
+        muted: c.isMutedBar,
+        audible: c.audible,
+      }))
+    ).toEqual([
+      { bar: -1, countIn: true, muted: false, audible: true },
+      { bar: -1, countIn: true, muted: false, audible: false },
+      { bar: 1, countIn: false, muted: false, audible: true },
+      { bar: 1, countIn: false, muted: false, audible: false },
+      { bar: 2, countIn: false, muted: true, audible: false },
+      { bar: 2, countIn: false, muted: true, audible: false },
+      { bar: 3, countIn: false, muted: false, audible: true },
+      { bar: 3, countIn: false, muted: false, audible: false },
+    ]);
+
+    // Speed trainer with endBehavior: 'stop'
+    const trainerStop = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      timeSignature: { beats: 2, unit: 4 },
+      countInBars: 1,
+      speedTrainer: {
+        enabled: true,
+        startBpm: 60,
+        endBpm: 120,
+        stepBpm: 30,
+        barsPerStep: 1,
+        endBehavior: 'stop',
+      },
+    });
+    trainerStop.start(0);
+    // Count-in (2 beats @ 60 = 2s), bar 1 (2 beats @ 60 = 2s), bar 2 (2 beats @ 90 = 1.333s), bar 3 (2 beats @ 120 = 1s) -> stops at 6.333s
+    const stopRes = trainerStop.advanceUntil(20);
+    expect(stopRes.stopped).toBe(true);
+    expect(trainerStop.isRunning()).toBe(false);
+    expect(stopRes.clicks.map((c) => [c.barNumber, c.bpm])).toEqual([
+      [-1, 60],
+      [-1, 60],
+      [1, 60],
+      [1, 60],
+      [2, 90],
+      [2, 90],
+      [3, 120],
+      [3, 120],
+    ]);
+
+    // Speed trainer with endBehavior: 'hold'
+    const trainerHold = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      timeSignature: { beats: 2, unit: 4 },
+      speedTrainer: {
+        enabled: true,
+        startBpm: 100,
+        endBpm: 120,
+        stepBpm: 20,
+        barsPerStep: 1,
+        endBehavior: 'hold',
+      },
+    });
+    trainerHold.start(0);
+    const holdRes = trainerHold.advanceUntil(4.5);
+    expect(holdRes.stopped).toBe(false);
+    expect(trainerHold.isRunning()).toBe(true);
+    expect(holdRes.clicks.filter((c) => c.barNumber === 1).every((c) => c.bpm === 100)).toBe(true);
+    expect(holdRes.clicks.filter((c) => c.barNumber >= 2).every((c) => c.bpm === 120)).toBe(true);
+  });
+});
+
+describe('TapTempoTracker and song tempo resolution', () => {
+  it('averages recent taps, clamps BPM, and resets after 2 seconds', () => {
+    const tracker = new TapTempoTracker();
+    expect(tracker.tap(1000)).toBeNull();
+    expect(tracker.tap(1500)).toBe(120); // 500ms -> 120 BPM
+    expect(tracker.tap(2000)).toBe(120);
+    // Pause > 2000 ms resets
+    expect(tracker.tap(4500)).toBeNull();
+    expect(tracker.tap(5100)).toBe(100); // 600ms -> 100 BPM
+    expect(clampBpm(5)).toBe(20);
+    expect(clampBpm(999)).toBe(300);
+  });
+
+  it('prefers last practised tempo over target tempo when opening a song', () => {
+    expect(
+      resolveSongInitialMetronome(
+        { targetBpm: 120, timeSignature: { beats: 6, unit: 8 } },
+        94
+      )
+    ).toEqual({ bpm: 94, timeSignature: { beats: 6, unit: 8 } });
+
+    expect(
+      resolveSongInitialMetronome({ targetBpm: 112, timeSignature: { beats: 3, unit: 4 } }, null)
+    ).toEqual({ bpm: 112, timeSignature: { beats: 3, unit: 4 } });
+  });
+});
+
+describe('LibraryStore metronome presets & last practised BPM', () => {
+  it('saves, renames, reloads, and deletes presets in settings.json and reads last practised BPM', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-metro-store-'));
+    try {
+      const store = new LibraryStore('device-a');
+      const opened = await store.open(tmpDir, { disableAutoRefresh: true });
+      expect(opened.status).toBe('opened');
+
+      const defaults = createDefaultMetronomeConfig();
+      const afterSave = await store.saveMetronomePreset({
+        name: 'Warmup 120',
+        ...defaults,
+        bpm: 124,
+        timeSignature: { beats: 6, unit: 8 },
+        beatUnit: 'dotted-quarter',
+        accents: ['accent', 'normal'],
+      });
+      expect(afterSave).toHaveLength(1);
+      expect(afterSave[0]?.name).toBe('Warmup 120');
+      expect(afterSave[0]?.bpm).toBe(124);
+
+      const presetId = afterSave[0]!.id;
+      const afterRename = await store.renameMetronomePreset(presetId, 'Compound 6/8');
+      expect(afterRename[0]?.name).toBe('Compound 6/8');
+
+      // Write a practice session record to test lastPractisedBpmBySongId
+      const sessionsDir = path.join(tmpDir, 'sessions', 'device-a');
+      await fs.mkdir(sessionsDir, { recursive: true });
+      const rec1 = {
+        schemaVersion: 1,
+        id: 'rec-1',
+        revision: 1,
+        deleted: false,
+        groupId: 'grp-1',
+        deviceId: 'device-a',
+        source: 'timer',
+        activity: { type: 'song', songId: 'song-abc', sectionId: null },
+        startedAt: '2026-12-22T10:00:00Z',
+        localDate: '2026-12-22',
+        activeSeconds: 300,
+        tempoSegments: [
+          { bpm: 88, seconds: 150 },
+          { bpm: 96, seconds: 150 },
+        ],
+        bestTempos: { perfect: 88, clean: 96, sloppy: null },
+        comment: '',
+        updatedAt: '2026-12-22T10:05:00Z',
+      };
+      await fs.writeFile(
+        path.join(sessionsDir, '2026-12.jsonl'),
+        `${JSON.stringify(rec1)}\n`,
+        'utf8'
+      );
+
+      await store.close();
+
+      // Reopen on another device and confirm preset + lastPractisedBpmBySongId persisted
+      const store2 = new LibraryStore('device-b');
+      const reopened = await store2.open(tmpDir, { disableAutoRefresh: true });
+      expect(reopened.status).toBe('opened');
+      if (reopened.status === 'opened') {
+        expect(reopened.state.settings.metronomePresets).toHaveLength(1);
+        expect(reopened.state.settings.metronomePresets[0]?.name).toBe('Compound 6/8');
+        expect(reopened.state.lastPractisedBpmBySongId['song-abc']).toBe(96);
+      }
+
+      const afterDelete = await store2.deleteMetronomePreset(presetId);
+      expect(afterDelete).toHaveLength(0);
+      await store2.close();
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

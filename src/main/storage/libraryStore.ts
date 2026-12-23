@@ -9,18 +9,21 @@ import {
 } from '../../core/filename';
 import {
   CreateSongInputSchema,
+  SaveMetronomePresetInputSchema,
   UpdateSongInputSchema,
   type CreateSongInput,
   type DamagedFileReport,
   type ImportPdfResult,
   type LibraryState,
   type OpenLibraryResult,
+  type SaveMetronomePresetInput,
   type UpdateSongInput,
 } from '../../core/ipc';
 import {
   detectNewerSchemaVersion,
   DocumentRecordSchema,
   LibraryMetaSchema,
+  MetronomePresetSchema,
   PracticeRecordSchema,
   SettingsSchema,
   SongRecordSchema,
@@ -28,6 +31,7 @@ import {
   type LibraryLock,
   type LibraryMeta,
   type LibrarySettings,
+  type MetronomePreset,
   type PracticeRecord,
   type SongRecord,
 } from '../../core/schemas';
@@ -255,6 +259,7 @@ export class LibraryStore {
       damagedFiles,
       readOnlyReason,
       songIdsWithHistory: Array.from(historyResult.songIds),
+      lastPractisedBpmBySongId: historyResult.lastPractisedBpmBySongId,
     };
 
     return { status: 'opened', state: this.state };
@@ -601,6 +606,77 @@ export class LibraryStore {
     }
   }
 
+  async saveMetronomePreset(rawInput: SaveMetronomePresetInput): Promise<MetronomePreset[]> {
+    const state = this.requireWritableState();
+    const input = SaveMetronomePresetInputSchema.parse(rawInput);
+
+    const preset: MetronomePreset = MetronomePresetSchema.parse({
+      ...input,
+      id: input.id ?? crypto.randomUUID(),
+    });
+
+    const existingIndex = state.settings.metronomePresets.findIndex((p) => p.id === preset.id);
+    const nextPresets =
+      existingIndex >= 0
+        ? state.settings.metronomePresets.map((p, idx) => (idx === existingIndex ? preset : p))
+        : [...state.settings.metronomePresets, preset];
+
+    const updatedSettings: LibrarySettings = SettingsSchema.parse({
+      ...state.settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      metronomePresets: nextPresets,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    await writeJsonAtomic(settingsPath, updatedSettings);
+    state.settings = updatedSettings;
+    return updatedSettings.metronomePresets;
+  }
+
+  async renameMetronomePreset(presetId: string, rawName: string): Promise<MetronomePreset[]> {
+    const state = this.requireWritableState();
+    const name = rawName.trim();
+    if (!name || name.length > 80) {
+      throw new Error('Preset name must be between 1 and 80 characters.');
+    }
+    const exists = state.settings.metronomePresets.some((p) => p.id === presetId);
+    if (!exists) {
+      throw new Error(`Metronome preset not found: ${presetId}`);
+    }
+
+    const nextPresets = state.settings.metronomePresets.map((p) =>
+      p.id === presetId ? MetronomePresetSchema.parse({ ...p, name }) : p
+    );
+    const updatedSettings: LibrarySettings = SettingsSchema.parse({
+      ...state.settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      metronomePresets: nextPresets,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    await writeJsonAtomic(settingsPath, updatedSettings);
+    state.settings = updatedSettings;
+    return updatedSettings.metronomePresets;
+  }
+
+  async deleteMetronomePreset(presetId: string): Promise<MetronomePreset[]> {
+    const state = this.requireWritableState();
+    const nextPresets = state.settings.metronomePresets.filter((p) => p.id !== presetId);
+    const updatedSettings: LibrarySettings = SettingsSchema.parse({
+      ...state.settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      metronomePresets: nextPresets,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const settingsPath = path.join(state.libraryPath, 'settings.json');
+    await writeJsonAtomic(settingsPath, updatedSettings);
+    state.settings = updatedSettings;
+    return updatedSettings.metronomePresets;
+  }
+
   private async resolveLibrarySubpath(
     libraryPath: string,
     relativePosixPath: string
@@ -742,6 +818,7 @@ async function loadJsonDirectory<T>(
 
 async function scanSongIdsWithHistory(libraryPath: string): Promise<{
   songIds: Set<string>;
+  lastPractisedBpmBySongId: Record<string, number>;
   damaged: DamagedFileReport[];
   newerVersion: number | null;
 }> {
@@ -754,7 +831,7 @@ async function scanSongIdsWithHistory(libraryPath: string): Promise<{
   try {
     deviceDirs = await fs.readdir(sessionsDir);
   } catch {
-    return { songIds: new Set(), damaged, newerVersion };
+    return { songIds: new Set(), lastPractisedBpmBySongId: {}, damaged, newerVersion };
   }
 
   for (const deviceDir of deviceDirs) {
@@ -821,11 +898,54 @@ async function scanSongIdsWithHistory(libraryPath: string): Promise<{
   }
 
   const songIds = new Set<string>();
+  const latestTempoRecordBySongId = new Map<
+    string,
+    { startedAt: string; updatedAt: string; bpm: number }
+  >();
+
   for (const record of latestById.values()) {
     if (!record.deleted && record.activity.type === 'song') {
-      songIds.add(record.activity.songId);
+      const songId = record.activity.songId;
+      songIds.add(songId);
+
+      let bpm: number | null = null;
+      if (record.tempoSegments.length > 0) {
+        const lastSeg = record.tempoSegments[record.tempoSegments.length - 1];
+        if (lastSeg) {
+          bpm = lastSeg.bpm;
+        }
+      } else {
+        const candidates = [
+          record.bestTempos.perfect,
+          record.bestTempos.clean,
+          record.bestTempos.sloppy,
+        ].filter((v): v is number => typeof v === 'number');
+        if (candidates.length > 0) {
+          bpm = Math.max(...candidates);
+        }
+      }
+
+      if (bpm !== null) {
+        const prev = latestTempoRecordBySongId.get(songId);
+        if (
+          !prev ||
+          record.startedAt > prev.startedAt ||
+          (record.startedAt === prev.startedAt && record.updatedAt > prev.updatedAt)
+        ) {
+          latestTempoRecordBySongId.set(songId, {
+            startedAt: record.startedAt,
+            updatedAt: record.updatedAt,
+            bpm,
+          });
+        }
+      }
     }
   }
 
-  return { songIds, damaged, newerVersion };
+  const lastPractisedBpmBySongId: Record<string, number> = {};
+  for (const [songId, entry] of latestTempoRecordBySongId.entries()) {
+    lastPractisedBpmBySongId[songId] = entry.bpm;
+  }
+
+  return { songIds, lastPractisedBpmBySongId, damaged, newerVersion };
 }

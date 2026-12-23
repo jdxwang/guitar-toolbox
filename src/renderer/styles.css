@@ -723,3 +723,220 @@ textarea {
   box-shadow: 0 4px 18px rgba(15, 23, 42, 0.16);
   border-radius: 2px;
 }
+
+/* Metronome bottom bar */
+.metronome-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.metronome-bpm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-icon {
+  min-width: 26px;
+  padding-left: 6px;
+  padding-right: 6px;
+  font-weight: 600;
+}
+
+.metronome-bpm-input {
+  width: 52px;
+  text-align: center;
+  padding: 2px 6px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.metronome-bpm-unit {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+
+.metronome-beats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+}
+
+.beat-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-alt);
+  transition: transform 0.05s ease, background-color 0.05s ease;
+}
+
+.beat-dot.accent-accent {
+  width: 12px;
+  height: 12px;
+  border-color: var(--accent);
+}
+
+.beat-dot.accent-silent {
+  opacity: 0.4;
+  border-style: dashed;
+}
+
+.beat-dot.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: scale(1.25);
+}
+
+.metronome-beats.is-count-in .beat-dot.is-active {
+  background: var(--warn-border);
+  border-color: var(--warn-border);
+}
+
+.metronome-beats.is-muted-bar .beat-dot.is-active {
+  background: var(--text-muted);
+  border-color: var(--text-muted);
+}
+
+.metronome-status-pill {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  letter-spacing: 0.04em;
+}
+
+.metronome-status-pill.count-in {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
+
+.metronome-status-pill.muted-bar {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+/* Collapsible Metronome Settings Panel */
+.metronome-panel {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 10px 14px 12px;
+  box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.metronome-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.metronome-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1120px) {
+  .metronome-panel-grid {
+    grid-template-columns: repeat(2, minmax(220px, 1fr));
+  }
+}
+
+.metronome-section {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.metronome-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.metronome-inline-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.metronome-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.metronome-field .input,
+.metronome-field .select {
+  padding: 3px 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.metronome-accents-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.accent-pad {
+  min-width: 30px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-size: 11px;
+}
+
+.accent-pad:hover {
+  border-color: var(--accent);
+}
+
+.accent-pad.accent-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.accent-pad.accent-silent {
+  opacity: 0.5;
+  border-style: dashed;
+}
+
+.accent-pad-num {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.accent-pad-sym {
+  font-size: 11px;
+  line-height: 1;
+}
