@@ -34,7 +34,11 @@ if (!isPrimaryInstance) {
 }
 
 app.on('second-instance', () => {
-  if (!mainWindow) return;
+  if (!mainWindow) {
+    // macOS keeps the app running after its window is closed
+    if (canReopenWindow) void openWindow();
+    return;
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -62,6 +66,9 @@ let practiceStore: LocalPracticeStore | null = null;
 let libraryStore: LibraryStore | null = null;
 let isCleaningUp = false;
 let pendingBoundsSave: Promise<void> | null = null;
+let windowCreation: Promise<void> | null = null;
+// False until startup has registered its handlers, and again once the app is quitting
+let canReopenWindow = false;
 const approvedLibraryPaths = new Set<string>();
 const approvedCreatePaths = new Set<string>();
 const lockedLibraryPaths = new Set<string>();
@@ -353,6 +360,14 @@ async function createWindow(): Promise<void> {
   } else {
     await mainWindow.loadURL(APP_ENTRY_URL);
   }
+}
+
+/** Creates the window, sharing one attempt between overlapping requests. */
+function openWindow(): Promise<void> {
+  windowCreation ??= createWindow().finally(() => {
+    windowCreation = null;
+  });
+  return windowCreation;
 }
 
 function registerIpcHandlers(): void {
@@ -883,7 +898,8 @@ app.whenReady().then(async () => {
   });
 
   registerIpcHandlers();
-  await createWindow();
+  canReopenWindow = true;
+  await openWindow();
 
   powerMonitor.on('suspend', () => {
     mainWindow?.webContents.send('power:suspend', Date.now());
@@ -895,12 +911,13 @@ app.whenReady().then(async () => {
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      void createWindow();
+      void openWindow();
     }
   });
 });
 
 app.on('before-quit', (event) => {
+  canReopenWindow = false;
   if (isCleaningUp || !libraryStore) {
     return;
   }
