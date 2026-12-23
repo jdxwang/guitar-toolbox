@@ -2,6 +2,7 @@ import { _electron as electron, expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { makeFolderReadOnly, renameWhenReleased, restoreFolderAccess } from '../helpers/platformFs';
 
 async function createMultiPagePdf(filePath: string, pageCount: number): Promise<void> {
   // Build a multi-megabyte PDF with uncompressed per-page image streams (~200 KB/page)
@@ -126,7 +127,7 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
       }),
       'utf8'
     );
-    await fs.chmod(readOnlyDir, 0o555);
+    await makeFolderReadOnly(readOnlyDir);
     try {
       await page.getByLabel('Or enter a library folder path').fill(readOnlyDir);
       await page.getByRole('button', { name: 'Open', exact: true }).click();
@@ -135,7 +136,7 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
       await expect(alert).toContainText("You don't have permission to write to this folder.");
       await expect(alert).not.toContainText('Error invoking remote method');
     } finally {
-      await fs.chmod(readOnlyDir, 0o755).catch(() => {});
+      await restoreFolderAccess(readOnlyDir).catch(() => {});
     }
 
     // Create normal library and import PDF
@@ -250,7 +251,7 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
     await page.getByRole('button', { name: 'Confirm Discard' }).click();
 
     // 6. PDF recovers after library folder disconnects and reconnects
-    await fs.rename(libraryDir, detachedDir);
+    await renameWhenReleased(libraryDir, detachedDir);
     // Navigate to an uncached page (~1.2 MB into the PDF) while disconnected
     for (let i = 0; i < 4; i += 1) {
       await page.getByRole('button', { name: 'Next page' }).click();
@@ -260,26 +261,26 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
     await expect(page.getByTestId('pdf-error').getByRole('button', { name: 'Retry' })).toBeVisible();
 
     // Reconnect library and click Retry -> PDF renders again
-    await fs.rename(detachedDir, libraryDir);
+    await renameWhenReleased(detachedDir, libraryDir);
     await page.getByTestId('pdf-error').getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByTestId('pdf-error')).not.toBeVisible();
     await expect(page.getByTestId('pdf-canvas-left')).toBeVisible();
 
     // 7. Thumbnails in Song Editor show error with Retry button after drive drop and recover on Retry
-    await fs.rename(libraryDir, detachedDir);
+    await renameWhenReleased(libraryDir, detachedDir);
     await page.getByRole('button', { name: 'Edit Song' }).click();
     await expect(page.getByTestId('pdf-thumbnail-error')).toBeVisible({ timeout: 10_000 });
     await expect(
       page.getByTestId('pdf-thumbnail-error').getByRole('button', { name: 'Retry' })
     ).toBeVisible();
 
-    await fs.rename(detachedDir, libraryDir);
+    await renameWhenReleased(detachedDir, libraryDir);
     await page.getByTestId('pdf-thumbnail-error').getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByTestId('pdf-thumbnail-error')).not.toBeVisible();
     await expect(page.getByTestId('pdf-thumbnail-grid')).toBeVisible();
     await page.getByRole('button', { name: 'Cancel' }).click();
   } finally {
-    await fs.rename(detachedDir, libraryDir).catch(() => {});
+    await renameWhenReleased(detachedDir, libraryDir).catch(() => {});
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }

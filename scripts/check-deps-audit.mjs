@@ -17,7 +17,9 @@ const ACCEPTED_DEV_ADVISORIES = new Map([
 ]);
 
 function runNpmAuditJson(extraArgs = []) {
-  const result = spawnSync('npm', ['audit', '--json', ...extraArgs], {
+  // npm is a .cmd script on Windows, which can only be started through a shell
+  const result = spawnSync(['npm', 'audit', '--json', ...extraArgs].join(' '), {
+    shell: true,
     encoding: 'utf8',
     maxBuffer: 20 * 1024 * 1024,
   });

@@ -12,6 +12,7 @@ import {
   runDailyBackup,
 } from '../../src/main/storage/libraryStore';
 import { getPdfPageCount } from '../../src/main/storage/pdfMeta';
+import { canSymlinkFiles, renameWhenReleased, symlinkFolder } from '../helpers/platformFs';
 
 async function createMinimalPdf(filePath: string): Promise<void> {
   const doc = await PDFDocument.create();
@@ -42,11 +43,13 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
 
     // Create a symlink inside pdfs/ pointing outside the library
     const symlinkPdf = path.join(libraryDir, 'pdfs', 'escape-link.pdf');
-    await fs.symlink(outsideSecretPath, symlinkPdf);
+    if (canSymlinkFiles) await fs.symlink(outsideSecretPath, symlinkPdf);
 
     // Also create a dangling symlink pointing outside the library
     const danglingLink = path.join(libraryDir, 'pdfs', 'dangling-link.pdf');
-    await fs.symlink(path.join(tmpRoot, 'nonexistent-outside.pdf'), danglingLink);
+    if (canSymlinkFiles) {
+      await fs.symlink(path.join(tmpRoot, 'nonexistent-outside.pdf'), danglingLink);
+    }
 
     const maliciousCases: Array<{ id: string; storedRelativePath: string }> = [
       { id: 'doc-dotdot', storedRelativePath: '../outside-secret.pdf' },
@@ -54,8 +57,12 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
       { id: 'doc-abs-posix', storedRelativePath: outsideSecretPath },
       { id: 'doc-abs-win', storedRelativePath: 'C:/Windows/System32/drivers/etc/hosts' },
       { id: 'doc-backslash', storedRelativePath: 'pdfs\\..\\outside-secret.pdf' },
-      { id: 'doc-symlink', storedRelativePath: 'pdfs/escape-link.pdf' },
-      { id: 'doc-dangling-symlink', storedRelativePath: 'pdfs/dangling-link.pdf' },
+      ...(canSymlinkFiles
+        ? [
+            { id: 'doc-symlink', storedRelativePath: 'pdfs/escape-link.pdf' },
+            { id: 'doc-dangling-symlink', storedRelativePath: 'pdfs/dangling-link.pdf' },
+          ]
+        : []),
     ];
 
     for (const tc of maliciousCases) {
@@ -233,7 +240,7 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
       await initStore.close();
 
       await fs.rm(path.join(subLib, subdir), { recursive: true, force: true });
-      await fs.symlink(outsideDir, path.join(subLib, subdir));
+      await symlinkFolder(outsideDir, path.join(subLib, subdir));
 
       const reopen = await initStore.open(subLib, { disableAutoRefresh: true });
       expect(reopen.status).toBe('error');
@@ -255,36 +262,46 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     await createMinimalPdf(samplePdf);
 
     // Place symlinked files inside songs/, documents/, sessions/, and settings.json
-    await fs.symlink(outsideKeyPath, path.join(libraryDir, 'songs', 'linked-song.json'));
-    await fs.symlink(outsideKeyPath, path.join(libraryDir, 'documents', 'linked-doc.json'));
+    if (canSymlinkFiles) {
+      await fs.symlink(outsideKeyPath, path.join(libraryDir, 'songs', 'linked-song.json'));
+      await fs.symlink(outsideKeyPath, path.join(libraryDir, 'documents', 'linked-doc.json'));
+    }
     await fs.mkdir(path.join(libraryDir, 'sessions', 'other-device'), { recursive: true });
-    await fs.symlink(
-      outsideKeyPath,
-      path.join(libraryDir, 'sessions', 'other-device', '2026-12.jsonl')
-    );
-    await fs.symlink(outsideDir, path.join(libraryDir, 'sessions', 'linked-device'));
-    await fs.rm(path.join(libraryDir, 'settings.json'));
-    await fs.symlink(outsideKeyPath, path.join(libraryDir, 'settings.json'));
+    if (canSymlinkFiles) {
+      await fs.symlink(
+        outsideKeyPath,
+        path.join(libraryDir, 'sessions', 'other-device', '2026-12.jsonl')
+      );
+    }
+    await symlinkFolder(outsideDir, path.join(libraryDir, 'sessions', 'linked-device'));
+    if (canSymlinkFiles) {
+      await fs.rm(path.join(libraryDir, 'settings.json'));
+      await fs.symlink(outsideKeyPath, path.join(libraryDir, 'settings.json'));
+    }
 
     const reloaded = await store.reload();
     expect(reloaded.status).toBe('opened');
     if (reloaded.status !== 'opened') throw new Error('expected opened');
 
     const damagedPaths = reloaded.state.damagedFiles.map((d) => d.relativePath);
-    expect(damagedPaths).toContain('songs/linked-song.json');
-    expect(damagedPaths).toContain('documents/linked-doc.json');
-    expect(damagedPaths).toContain('sessions/other-device/2026-12.jsonl');
     expect(damagedPaths).toContain('sessions/linked-device');
-    expect(damagedPaths).toContain('settings.json');
+    if (canSymlinkFiles) {
+      expect(damagedPaths).toContain('songs/linked-song.json');
+      expect(damagedPaths).toContain('documents/linked-doc.json');
+      expect(damagedPaths).toContain('sessions/other-device/2026-12.jsonl');
+      expect(damagedPaths).toContain('settings.json');
+    }
 
     // Saving settings must refuse to follow the symlinked settings.json
-    await expect(
-      store.saveCustomTuning({
-        name: 'Test Tuning',
-        notes: ['E', 'A', 'D', 'G', 'B', 'E'],
-        writtenShift: 0,
-      })
-    ).rejects.toThrow(/symlink/i);
+    if (canSymlinkFiles) {
+      await expect(
+        store.saveCustomTuning({
+          name: 'Test Tuning',
+          notes: ['E', 'A', 'D', 'G', 'B', 'E'],
+          writtenShift: 0,
+        })
+      ).rejects.toThrow(/symlink/i);
+    }
     expect(await fs.readFile(outsideKeyPath, 'utf8')).toBe('TOP-SECRET-KEY-DATA');
 
     // Run a daily backup on a new day and verify no symlinked file was copied into the backup
@@ -302,11 +319,13 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     await expect(
       fs.access(path.join(dayBackup, 'sessions', 'other-device', '2026-12.jsonl'))
     ).rejects.toThrow();
-    await expect(fs.access(path.join(dayBackup, 'settings.json'))).rejects.toThrow();
+    if (canSymlinkFiles) {
+      await expect(fs.access(path.join(dayBackup, 'settings.json'))).rejects.toThrow();
+    }
 
     // If pdfs/ becomes a symlink at runtime before import, importPdf must refuse it
     await fs.rm(path.join(libraryDir, 'pdfs'), { recursive: true, force: true });
-    await fs.symlink(outsideDir, path.join(libraryDir, 'pdfs'));
+    await symlinkFolder(outsideDir, path.join(libraryDir, 'pdfs'));
     await expect(store.importPdf(samplePdf)).rejects.toThrow(/symlink/i);
     expect(await fs.readdir(outsideDir)).toEqual([]);
 
@@ -361,7 +380,7 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     const outsideTargetDir = path.join(tmpRoot, 'outside-backup-target');
     await fs.mkdir(outsideTargetDir, { recursive: true });
     await fs.writeFile(path.join(outsideTargetDir, 'precious.txt'), 'do not delete', 'utf8');
-    await fs.symlink(outsideTargetDir, path.join(backupsRoot, '2025-01-03'));
+    await symlinkFolder(outsideTargetDir, path.join(backupsRoot, '2025-01-03'));
 
     // Seed 15 app-marked backups matching this libraryId
     for (let day = 1; day <= 15; day += 1) {
@@ -400,7 +419,7 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
 
     // Also verify runDailyBackup refuses when backups/ itself is a symlink
     await fs.rm(backupsRoot, { recursive: true, force: true });
-    await fs.symlink(outsideTargetDir, backupsRoot);
+    await symlinkFolder(outsideTargetDir, backupsRoot);
     await expect(
       runDailyBackup(libraryDir, new Date('2026-12-25T08:00:00Z'), libraryId)
     ).rejects.toThrow(/symlink/i);
@@ -411,7 +430,8 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     await store.close();
   });
 
-  it('blocks a TOCTOU swap to a symlink during backup copy via O_NOFOLLOW', async () => {
+  // Windows has no O_NOFOLLOW, so this protection only exists on macOS and Linux
+  it.skipIf(process.platform === 'win32')('blocks a TOCTOU swap to a symlink during backup copy via O_NOFOLLOW', async () => {
     const store = new LibraryStore('sec-device');
     const opened = await store.open(libraryDir, {
       disableAutoRefresh: true,
@@ -532,6 +552,11 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     );
     expect(emptyChunk.byteLength).toBe(0);
     expect(emptyChunk.buffer.byteLength).toBe(0);
+
+    // The PDF must be released soon after reading, or Windows blocks moving the library folder
+    const movedDir = path.join(tmpRoot, 'RangeLimitLib-moved');
+    await renameWhenReleased(libraryDir, movedDir);
+    await fs.rename(movedDir, libraryDir);
 
     await store.close();
   });

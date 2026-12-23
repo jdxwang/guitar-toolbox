@@ -26,6 +26,20 @@ if (process.env.GUITAR_TOOLBOX_USER_DATA) {
   app.setPath('userData', process.env.GUITAR_TOOLBOX_USER_DATA);
 }
 
+// Windows starts a new process on every launch (macOS reuses the running app). Two copies would share
+// one device ID and so bypass the library lock, so only allow one per userData folder.
+const isPrimaryInstance = app.requestSingleInstanceLock();
+if (!isPrimaryInstance) {
+  app.quit();
+}
+
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
 // Register custom app:// scheme before app ready so renderer runs on a secure origin without file://
 protocol.registerSchemesAsPrivileged([
   {
@@ -47,6 +61,7 @@ let configStore: LocalConfigStore | null = null;
 let practiceStore: LocalPracticeStore | null = null;
 let libraryStore: LibraryStore | null = null;
 let isCleaningUp = false;
+let pendingBoundsSave: Promise<void> | null = null;
 const approvedLibraryPaths = new Set<string>();
 const approvedCreatePaths = new Set<string>();
 const lockedLibraryPaths = new Set<string>();
@@ -287,7 +302,7 @@ async function createWindow(): Promise<void> {
     if (!mainWindow) return;
     const isMaximized = mainWindow.isMaximized();
     const normalBounds = mainWindow.getNormalBounds();
-    void getConfigStore()
+    pendingBoundsSave = getConfigStore()
       .update((current) => ({
         ...current,
         windowBounds: {
@@ -298,7 +313,10 @@ async function createWindow(): Promise<void> {
           isMaximized,
         },
       }))
-      .catch(() => {});
+      .then(
+        () => {},
+        () => {}
+      );
   });
 
   mainWindow.on('closed', () => {
@@ -836,6 +854,8 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(async () => {
+  if (!isPrimaryInstance) return;
+
   // Serve renderer assets exclusively from the custom app:// protocol
   protocol.handle('app', handleAppProtocolRequest);
 
@@ -892,6 +912,16 @@ app.on('before-quit', (event) => {
     .finally(() => {
       app.quit();
     });
+});
+
+// Closing the last window quits the app on Windows, so wait for the window bounds to reach disk
+app.on('will-quit', (event) => {
+  if (!pendingBoundsSave) return;
+  event.preventDefault();
+  void pendingBoundsSave.finally(() => {
+    pendingBoundsSave = null;
+    app.quit();
+  });
 });
 
 app.on('window-all-closed', () => {

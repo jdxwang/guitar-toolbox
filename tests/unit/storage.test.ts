@@ -127,8 +127,10 @@ describe('LibraryStore and storage rules', () => {
     await fs.mkdir(dirA, { recursive: true });
     await fs.mkdir(dirB, { recursive: true });
 
-    const tricky1 = path.join(dirA, 'Cafe\u0301? Live.pdf');
-    const tricky2 = path.join(dirB, 'cafe\u0301? live.pdf');
+    // Windows cannot create a file with "?" in its name; sanitizePdfFilename is unit-tested separately
+    const forbidden = process.platform === 'win32' ? '' : '?';
+    const tricky1 = path.join(dirA, `Cafe\u0301${forbidden} Live.pdf`);
+    const tricky2 = path.join(dirB, `cafe\u0301${forbidden} live.pdf`);
     await createSamplePdf(tricky1, 2, 'first-pdf');
     await createSamplePdf(tricky2, 3, 'second-pdf');
 

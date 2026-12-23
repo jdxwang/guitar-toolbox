@@ -2,6 +2,7 @@ import { _electron as electron, expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { renameWhenReleased } from '../helpers/platformFs';
 import { PDFDocument, rgb } from 'pdf-lib';
 
 async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
@@ -118,14 +119,14 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     await expect(page2.getByLabel('Sloppy tempo for record 2')).toHaveValue('100');
 
     // 2. Disconnect drive while saving -> holds records locally & shows warning, then writes exactly once after reconnection
-    await fs.rename(libraryDir, detachedDir);
+    await renameWhenReleased(libraryDir, detachedDir);
     await page2.getByRole('button', { name: /Save All \(2\)/ }).click();
     await expect(page2.getByTestId('practice-save-modal')).not.toBeVisible();
     await expect(page2.getByTestId('pending-practice-banner')).toBeVisible();
     await expect(page2.getByTestId('pending-practice-banner')).toContainText('2 practice records');
 
     // Reconnect drive and retry
-    await fs.rename(detachedDir, libraryDir);
+    await renameWhenReleased(detachedDir, libraryDir);
     await page2.getByRole('button', { name: 'Retry Now' }).click();
     await expect(page2.getByTestId('pending-practice-banner')).not.toBeVisible();
     await expect(page2.getByTestId('history-open')).toContainText('History (2)');

@@ -10,7 +10,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function renameWithRetry(fromPath: string, toPath: string): Promise<void> {
+/**
+ * Renames a file or folder, retrying briefly when Windows reports it as in use
+ * (e.g. while antivirus or a sync client scans freshly written files).
+ */
+export async function renameWithRetry(fromPath: string, toPath: string): Promise<void> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_RENAME_ATTEMPTS; attempt += 1) {
     try {

@@ -9,6 +9,7 @@ import {
   runDailyBackupWithReport,
 } from '../../src/main/storage/libraryStore';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
+import { makeFileUnreadable, restoreFileAccess } from '../helpers/platformFs';
 
 async function createSamplePdf(filePath: string, pageCount: number, marker = 'test'): Promise<void> {
   const doc = await PDFDocument.create();
@@ -351,8 +352,8 @@ describe('Library and practice data durability', () => {
 
     const unreadableSongPath = path.join(libraryDir, 'songs', `${song2.id}.json`);
     const unreadableLogPath = path.join(libraryDir, 'sessions', 'device-a', '2026-12.jsonl');
-    await fs.chmod(unreadableSongPath, 0o000);
-    await fs.chmod(unreadableLogPath, 0o000);
+    await makeFileUnreadable(unreadableSongPath);
+    await makeFileUnreadable(unreadableLogPath);
 
     try {
       const backupDay = new Date(2026, 11, 24, 9, 0, 0);
@@ -373,8 +374,8 @@ describe('Library and practice data durability', () => {
       expect(marker1.complete).toBe(false);
 
       // Restore permissions and retry on the same day -> incomplete backup is retried and completes!
-      await fs.chmod(unreadableSongPath, 0o644);
-      await fs.chmod(unreadableLogPath, 0o644);
+      await restoreFileAccess(unreadableSongPath);
+      await restoreFileAccess(unreadableLogPath);
 
       const report2 = await runDailyBackupWithReport(libraryDir, new Date(2026, 11, 24, 12, 0, 0));
       expect(report2.status).toBe('created');
@@ -386,8 +387,8 @@ describe('Library and practice data durability', () => {
       const report3 = await runDailyBackupWithReport(libraryDir, new Date(2026, 11, 24, 15, 0, 0));
       expect(report3.status).toBe('already_exists');
     } finally {
-      await fs.chmod(unreadableSongPath, 0o644).catch(() => {});
-      await fs.chmod(unreadableLogPath, 0o644).catch(() => {});
+      await restoreFileAccess(unreadableSongPath).catch(() => {});
+      await restoreFileAccess(unreadableLogPath).catch(() => {});
     }
   });
 
@@ -557,30 +558,30 @@ describe('Library and practice data durability', () => {
 
     try {
       // First attempt: only s3 is unreadable -> backs up s1 and s2
-      await fs.chmod(s3Path, 0o000);
+      await makeFileUnreadable(s3Path);
       const first = await runDailyBackupWithReport(libraryDir, new Date(2026, 11, 24, 9, 0, 0));
       expect(first.status).toBe('incomplete');
       await fs.access(path.join(dayDir, 'songs', `${s1.id}.json`));
       await fs.access(path.join(dayDir, 'songs', `${s2.id}.json`));
 
       // Second attempt (worse): both s2 and s3 are unreadable -> must NOT drop s2 from today's backup!
-      await fs.chmod(s2Path, 0o000);
+      await makeFileUnreadable(s2Path);
       const second = await runDailyBackupWithReport(libraryDir, new Date(2026, 11, 24, 10, 0, 0));
       expect(second.status).toBe('incomplete');
       await fs.access(path.join(dayDir, 'songs', `${s1.id}.json`));
       await fs.access(path.join(dayDir, 'songs', `${s2.id}.json`));
 
       // Third attempt: all readable -> replaces and completes with all 3 songs
-      await fs.chmod(s2Path, 0o644);
-      await fs.chmod(s3Path, 0o644);
+      await restoreFileAccess(s2Path);
+      await restoreFileAccess(s3Path);
       const third = await runDailyBackupWithReport(libraryDir, new Date(2026, 11, 24, 11, 0, 0));
       expect(third.status).toBe('created');
       await fs.access(path.join(dayDir, 'songs', `${s1.id}.json`));
       await fs.access(path.join(dayDir, 'songs', `${s2.id}.json`));
       await fs.access(path.join(dayDir, 'songs', `${s3.id}.json`));
     } finally {
-      await fs.chmod(s2Path, 0o644).catch(() => {});
-      await fs.chmod(s3Path, 0o644).catch(() => {});
+      await restoreFileAccess(s2Path).catch(() => {});
+      await restoreFileAccess(s3Path).catch(() => {});
     }
   });
 

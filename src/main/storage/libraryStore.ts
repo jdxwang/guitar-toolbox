@@ -52,7 +52,7 @@ import {
   type PracticeRecord,
   type SongRecord,
 } from '../../core/schemas';
-import { copyFileAtomic, writeJsonAtomic } from './atomicWrite';
+import { copyFileAtomic, renameWithRetry, writeJsonAtomic } from './atomicWrite';
 import {
   acquireLibraryLock,
   inspectLibraryLock,
@@ -76,6 +76,7 @@ const SUBDIRS = ['pdfs', 'documents', 'songs', 'sessions', 'backups'] as const;
 const SUBDIR_SET = new Set<string>(SUBDIRS);
 export const BACKUP_MARKER_FILENAME = '.guitar-toolbox-backup.json';
 export const MAX_PDF_RANGE_BYTES = 1024 * 1024;
+const PDF_HANDLE_IDLE_CLOSE_MS = 500;
 const IGNORED_EMPTY_DIR_ENTRIES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 export interface OpenOptions {
@@ -104,6 +105,8 @@ export class LibraryStore {
     promise: Promise<'refreshed' | 'lost' | 'skipped'>;
   } | null = null;
   private readonly openPdfHandles = new Map<string, fs.FileHandle>();
+  private activePdfReads = 0;
+  private pdfIdleTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(deviceId: string) {
     this.deviceId = SafeIdSchema.parse(deviceId);
@@ -598,7 +601,35 @@ export class LibraryStore {
     this.state = null;
   }
 
+  private beginPdfRead(): void {
+    this.activePdfReads += 1;
+    this.clearPdfIdleTimer();
+  }
+
+  /**
+   * Closes PDF handles shortly after the last read. Windows refuses to rename, move,
+   * or eject a folder while any file inside it is open.
+   */
+  private endPdfRead(): void {
+    this.activePdfReads -= 1;
+    if (this.activePdfReads > 0 || this.openPdfHandles.size === 0) return;
+    this.clearPdfIdleTimer();
+    this.pdfIdleTimer = setTimeout(() => {
+      this.pdfIdleTimer = null;
+      void this.closeAllPdfHandles();
+    }, PDF_HANDLE_IDLE_CLOSE_MS);
+    this.pdfIdleTimer.unref();
+  }
+
+  private clearPdfIdleTimer(): void {
+    if (this.pdfIdleTimer) {
+      clearTimeout(this.pdfIdleTimer);
+      this.pdfIdleTimer = null;
+    }
+  }
+
   private async closeAllPdfHandles(): Promise<void> {
+    this.clearPdfIdleTimer();
     const handles = Array.from(this.openPdfHandles.values());
     this.openPdfHandles.clear();
     await Promise.all(handles.map((h) => h.close().catch(() => {})));
@@ -1035,6 +1066,27 @@ export class LibraryStore {
       );
     }
 
+    this.beginPdfRead();
+    try {
+      return await this.readPdfRangeWithRetry(
+        documentId,
+        libraryPath,
+        storedRelativePath,
+        safeStart,
+        requestedLength
+      );
+    } finally {
+      this.endPdfRead();
+    }
+  }
+
+  private async readPdfRangeWithRetry(
+    documentId: string,
+    libraryPath: string,
+    storedRelativePath: string,
+    safeStart: number,
+    requestedLength: number
+  ): Promise<Uint8Array> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const handle = await this.getOrOpenPdfHandle(documentId, libraryPath, storedRelativePath);
@@ -1735,16 +1787,16 @@ export async function runDailyBackupWithReport(
         'backups',
         `.stale-${dateKey}-${crypto.randomUUID()}`,
       ]);
-      await fs.rename(todayDir, staleDir);
+      await renameWithRetry(todayDir, staleDir);
       try {
-        await fs.rename(tmpDir, todayDir);
+        await renameWithRetry(tmpDir, todayDir);
       } catch (err) {
-        await fs.rename(staleDir, todayDir).catch(() => {});
+        await renameWithRetry(staleDir, todayDir).catch(() => {});
         throw err;
       }
       await fs.rm(staleDir, { recursive: true, force: true }).catch(() => {});
     } else {
-      await fs.rename(tmpDir, todayDir);
+      await renameWithRetry(tmpDir, todayDir);
     }
   } catch (err) {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
