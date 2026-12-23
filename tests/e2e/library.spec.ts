@@ -50,16 +50,20 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     }, pdfPath);
     expect(importRes.status).toBe('imported');
 
-    // Reload library UI state via Switch + Open or reloadLibrary; actually let's click "+ Song" after reloading
+    // Reload library UI state via Switch + Open or reloadLibrary; actually let's click "Add song" after reloading
     await pageA.evaluate(async () => {
       await window.guitarToolbox.reloadLibrary();
     });
     // Reload page so UI picks up imported doc cleanly
     await pageA.reload();
-    await expect(pageA.getByRole('button', { name: '+ Song' })).toBeEnabled();
+    await expect(pageA.getByRole('button', { name: 'Add song', exact: true })).toBeEnabled();
 
     // Create 3 songs from the single songbook PDF using "Save & Add Another"
-    await pageA.getByRole('button', { name: '+ Song' }).click();
+    await pageA.getByRole('button', { name: 'Add song', exact: true }).click();
+    await pageA
+      .getByRole('complementary')
+      .getByRole('button', { name: 'Add Song from Existing PDF' })
+      .click();
     await expect(pageA.getByTestId('pdf-thumbnail-grid')).toBeVisible();
 
     await pageA.getByLabel('Title *').fill('Song One');
@@ -171,6 +175,129 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     }
   } finally {
     await appA.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Add song button: empty library, menu items, shortcuts while open, read-only', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-e2e-add-'));
+  const libraryDir = path.join(tmpRoot, 'Library');
+  const firstPdf = path.join(tmpRoot, 'First Book.pdf');
+  const secondPdf = path.join(tmpRoot, 'Second Book.pdf');
+  await createSamplePdf(firstPdf, 4, 'First Book');
+  await createSamplePdf(secondPdf, 2, 'Second Book');
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+  // Stands in for the native file picker: the next pick returns this file
+  const pickNext = (filePath: string) =>
+    app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] });
+    }, filePath);
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    const sidebar = page.getByRole('complementary');
+    const addButton = sidebar.getByRole('button', { name: 'Add song', exact: true });
+    const importItem = sidebar.getByRole('button', { name: 'Import PDF' });
+    const existingItem = sidebar.getByRole('button', { name: 'Add Song from Existing PDF' });
+    const editor = page.getByRole('dialog', { name: 'Add Song' });
+    const selectedPdf = editor.getByLabel('PDF Document *').locator('option:checked');
+
+    // No PDFs yet: goes straight to the file picker, with no menu
+    await pickNext(firstPdf);
+    await addButton.click();
+    await expect(selectedPdf).toContainText('First Book.pdf');
+    await editor.getByLabel('Title *').fill('First Song');
+    await editor.getByRole('button', { name: 'Save Song' }).click();
+    await expect(editor).not.toBeVisible();
+
+    // With a PDF: each menu item starts its own flow and closes the menu
+    await pickNext(secondPdf);
+    await addButton.click();
+    await importItem.click();
+    await expect(selectedPdf).toContainText('Second Book.pdf');
+    await expect(importItem).not.toBeVisible();
+    await editor.getByRole('button', { name: 'Cancel' }).click();
+
+    await addButton.click();
+    await existingItem.click();
+    await expect(editor).toBeVisible();
+    await expect(existingItem).not.toBeVisible();
+    await editor.getByRole('button', { name: 'Cancel' }).click();
+
+    // Escape and clicking outside close the menu
+    await addButton.click();
+    await expect(importItem).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(importItem).not.toBeVisible();
+    await addButton.click();
+    await expect(importItem).toBeVisible();
+    await sidebar.getByRole('heading').click();
+    await expect(importItem).not.toBeVisible();
+
+    // App and reader shortcuts are ignored while the menu is open
+    await page.getByTestId('song-list').getByText('First Song').click();
+    const pageIndicator = page.getByTestId('page-indicator');
+    const tempo = page.getByTestId('metronome-bpm-input');
+    await expect(pageIndicator).toBeVisible();
+    const pageBefore = await pageIndicator.innerText();
+    const tempoBefore = await tempo.inputValue();
+    const metronomeToggle = page.getByTestId('metronome-toggle');
+    const metronomeBefore = await metronomeToggle.innerText();
+
+    await addButton.click();
+    await expect(importItem).toBeVisible();
+    // Leave the + button, so Space would reach the metronome shortcut rather than press it
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowUp');
+    await page.keyboard.press('Space');
+    await expect(importItem).toBeVisible();
+    await expect(pageIndicator).toHaveText(pageBefore);
+    await expect(tempo).toHaveValue(tempoBefore);
+    await expect(metronomeToggle).toHaveText(metronomeBefore);
+
+    // The same keys work again once it closes
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowUp');
+    await expect(pageIndicator).not.toHaveText(pageBefore);
+    await expect(tempo).toHaveValue(String(Number(tempoBefore) + 1));
+
+    // Another computer takes over the library: the button is disabled
+    await expect(addButton).toBeEnabled();
+    const now = new Date().toISOString();
+    await fs.writeFile(
+      path.join(libraryDir, 'lock.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        deviceId: 'other-computer-id',
+        hostname: 'Other-PC',
+        platform: 'win32',
+        acquiredAt: now,
+        refreshedAt: now,
+      }),
+      'utf8'
+    );
+    await page.evaluate(async () => {
+      await window.guitarToolbox.simulatePowerResume?.();
+    });
+    await expect(page.getByTestId('read-only-banner')).toBeVisible();
+    await expect(addButton).toBeDisabled();
+  } finally {
+    await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
