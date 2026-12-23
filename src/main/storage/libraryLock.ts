@@ -82,18 +82,95 @@ export async function acquireLibraryLock(
   return lock;
 }
 
+export type VerifyLockResult =
+  | { status: 'valid'; lock: LibraryLock }
+  | {
+      status: 'lost';
+      reason: 'missing' | 'damaged' | 'mismatch' | 'locked_by_other';
+      lock?: LibraryLock;
+    }
+  | { status: 'newer_schema'; foundVersion: number };
+
+export type RefreshLockResult =
+  | { status: 'refreshed'; lock: LibraryLock }
+  | {
+      status: 'lost';
+      reason: 'missing' | 'damaged' | 'mismatch' | 'locked_by_other';
+      lock?: LibraryLock;
+    }
+  | { status: 'newer_schema'; foundVersion: number };
+
+/**
+ * Verifies that lock.json on disk is the exact lock instance currently held by this store.
+ * Throws filesystem errors if the library root itself is unreachable (e.g. disconnected drive)
+ * so callers can distinguish transient network drops from lock loss.
+ */
+export async function verifyOwnLibraryLock(
+  libraryPath: string,
+  expectedLock: LibraryLock
+): Promise<VerifyLockResult> {
+  // Confirm the library folder itself is reachable before inspecting lock.json
+  await fs.stat(libraryPath);
+
+  let rawText: string;
+  try {
+    rawText = await readLibraryFileText(libraryPath, [LOCK_FILENAME]);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') {
+      return { status: 'lost', reason: 'missing' };
+    }
+    throw err;
+  }
+
+  let rawJson: unknown;
+  try {
+    rawJson = JSON.parse(rawText);
+  } catch {
+    return { status: 'lost', reason: 'damaged' };
+  }
+
+  const newer = detectNewerSchemaVersion(rawJson);
+  if (newer !== null) {
+    return { status: 'newer_schema', foundVersion: newer };
+  }
+
+  const parsed = LockSchema.safeParse(rawJson);
+  if (!parsed.success) {
+    return { status: 'lost', reason: 'damaged' };
+  }
+
+  const onDisk = parsed.data;
+  if (onDisk.deviceId !== expectedLock.deviceId) {
+    return { status: 'lost', reason: 'locked_by_other', lock: onDisk };
+  }
+  if (onDisk.acquiredAt !== expectedLock.acquiredAt) {
+    return { status: 'lost', reason: 'mismatch', lock: onDisk };
+  }
+
+  return { status: 'valid', lock: onDisk };
+}
+
 export async function refreshLibraryLock(
   libraryPath: string,
   currentLock: LibraryLock,
   now: Date = new Date()
-): Promise<LibraryLock> {
+): Promise<RefreshLockResult> {
+  const check = await verifyOwnLibraryLock(libraryPath, currentLock);
+  if (check.status === 'newer_schema') {
+    return { status: 'newer_schema', foundVersion: check.foundVersion };
+  }
+  if (check.status === 'lost') {
+    return { status: 'lost', reason: check.reason, lock: check.lock };
+  }
+
   const updated: LibraryLock = {
     ...currentLock,
     refreshedAt: now.toISOString(),
   };
   const lockPath = await resolveLibraryPath(libraryPath, [LOCK_FILENAME]);
   await writeJsonAtomic(lockPath, updated);
-  return updated;
+  return { status: 'refreshed', lock: updated };
 }
 
 export async function releaseLibraryLock(

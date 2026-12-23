@@ -43,7 +43,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     // Open / create library
     await page.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(page.getByTestId('empty-selection')).toBeVisible();
 
     // Create two songs: one without history (targetBpm 96, 6/8), one with history (targetBpm 120, last practised 84)

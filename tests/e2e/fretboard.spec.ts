@@ -44,7 +44,7 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
 
     // Open / create library
     await page.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(page.getByTestId('empty-selection')).toBeVisible();
 
     // Create a song in E natural minor, Half step down, capo 0

@@ -42,9 +42,9 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
 
-    // Open library
+    // Create library
     await page.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(page.getByTestId('empty-selection')).toBeVisible();
 
     // Create a song with a Solo section

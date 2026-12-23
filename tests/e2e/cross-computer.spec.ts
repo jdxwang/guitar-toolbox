@@ -56,7 +56,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
 
     // Step 1: Create library on Computer A
     await pageA.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await pageA.getByRole('button', { name: 'Open', exact: true }).click();
+    await pageA.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(pageA.getByTestId('empty-selection')).toBeVisible();
 
     // Step 1 & 2: Import songbook & add song (pages 12–17, E minor, half step down, Solo section, target 120 BPM)

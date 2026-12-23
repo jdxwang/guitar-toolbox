@@ -36,9 +36,9 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     await pageA.waitForLoadState('domcontentloaded');
     await expect(pageA).toHaveTitle('guitar-toolbox');
 
-    // Open / create library via manual path input
+    // Create library via manual path input
     await pageA.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await pageA.getByRole('button', { name: 'Open', exact: true }).click();
+    await pageA.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(pageA.getByTestId('empty-selection')).toBeVisible();
 
     // Import PDF via preload IPC (bypasses native OS file dialog in automated test)

@@ -14,6 +14,7 @@ import {
   SavePracticeRecordInputSchema,
   UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
+  type BackupWarning,
   type CreateSongInput,
   type DamagedFileReport,
   type ImportPdfResult,
@@ -57,6 +58,8 @@ import {
   inspectLibraryLock,
   refreshLibraryLock,
   releaseLibraryLock,
+  verifyOwnLibraryLock,
+  type VerifyLockResult,
 } from './libraryLock';
 import {
   copyLibraryFileToPath,
@@ -76,9 +79,15 @@ const IGNORED_EMPTY_DIR_ENTRIES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.in
 
 export interface OpenOptions {
   force?: boolean;
+  createIfMissing?: boolean;
   now?: Date;
   disableAutoRefresh?: boolean;
   hostInfo?: { hostname?: string; platform?: string };
+}
+
+export interface DailyBackupResult {
+  status: 'created' | 'already_exists' | 'incomplete';
+  issues: DamagedFileReport[];
 }
 
 export class LibraryStore {
@@ -86,19 +95,35 @@ export class LibraryStore {
   private state: LibraryState | null = null;
   private activeLock: LibraryLock | null = null;
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private onStateChange: ((state: LibraryState) => void) | null = null;
+  private openGeneration = 0;
+  private readOnlyKind: 'none' | 'lock_lost' | 'newer_schema' = 'none';
+  private inFlightRefresh: {
+    generation: number;
+    promise: Promise<'refreshed' | 'lost' | 'skipped'>;
+  } | null = null;
   private readonly openPdfHandles = new Map<string, fs.FileHandle>();
 
   constructor(deviceId: string) {
     this.deviceId = SafeIdSchema.parse(deviceId);
   }
 
+  setStateChangeListener(listener: ((state: LibraryState) => void) | null): void {
+    this.onStateChange = listener;
+  }
+
   getState(): LibraryState | null {
     return this.state;
+  }
+
+  isLockLost(): boolean {
+    return this.readOnlyKind === 'lock_lost';
   }
 
   async open(libraryPath: string, options?: OpenOptions): Promise<OpenLibraryResult> {
     const resolvedPath = path.resolve(libraryPath);
     const now = options?.now ?? new Date();
+    const openGen = ++this.openGeneration;
 
     // Refuse libraries inside a Git repository so private PDFs and practice data cannot be committed
     const gitRoot = await findContainingGitRepo(resolvedPath);
@@ -113,10 +138,14 @@ export class LibraryStore {
     // Release any previously opened library cleanly first
     if (this.state && this.state.libraryPath !== resolvedPath) {
       await this.close();
+      // Preserve our generation after close() incremented it
+      this.openGeneration = openGen + 1;
     } else if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
     }
+
+    const createIfMissing = options?.createIfMissing ?? true;
 
     try {
       const rootStat = await fs.stat(resolvedPath).catch((err) => {
@@ -131,6 +160,13 @@ export class LibraryStore {
         };
       }
       if (!rootStat) {
+        if (!createIfMissing) {
+          return {
+            status: 'not_found',
+            libraryPath: resolvedPath,
+            reason: 'The library folder was not found. It may have been moved, renamed, or disconnected.',
+          };
+        }
         await fs.mkdir(resolvedPath, { recursive: true });
       }
     } catch (err) {
@@ -179,6 +215,13 @@ export class LibraryStore {
       }
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ENOENT') {
+        if (!createIfMissing) {
+          return {
+            status: 'not_found',
+            libraryPath: resolvedPath,
+            reason: 'No guitar-toolbox library (library.json) was found in this folder.',
+          };
+        }
         isNewLibrary = true;
       } else {
         return {
@@ -314,14 +357,9 @@ export class LibraryStore {
 
     if (!options?.disableAutoRefresh) {
       this.refreshTimer = setInterval(() => {
-        if (!this.state || !this.activeLock) return;
-        refreshLibraryLock(this.state.libraryPath, this.activeLock)
-          .then((updated) => {
-            this.activeLock = updated;
-          })
-          .catch(() => {
-            // Transient network errors will be retried on the next interval
-          });
+        void this.refreshLockOnce().catch(() => {
+          // Transient network errors will be retried on the next interval
+        });
       }, LOCK_REFRESH_INTERVAL_MS);
       this.refreshTimer.unref();
     }
@@ -336,6 +374,7 @@ export class LibraryStore {
       metronomePresets: [],
       updatedAt: now.toISOString(),
     };
+    let settingsError: string | null = null;
     try {
       const rawText = await readLibraryFileText(resolvedPath, ['settings.json']);
       const rawJson: unknown = JSON.parse(rawText);
@@ -347,17 +386,19 @@ export class LibraryStore {
         if (parsed.success) {
           settings = parsed.data;
         } else {
+          settingsError = 'Invalid settings format';
           damagedFiles.push({
             relativePath: 'settings.json',
-            reason: 'Invalid settings format',
+            reason: settingsError,
           });
         }
       }
     } catch (err) {
       if (isLibraryPathError(err)) {
+        settingsError = 'Symlink is not allowed inside the library';
         damagedFiles.push({
           relativePath: 'settings.json',
-          reason: 'Symbolic link is not allowed inside the library',
+          reason: settingsError,
         });
       } else {
         const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -365,9 +406,10 @@ export class LibraryStore {
           const settingsPath = await resolveLibraryPath(resolvedPath, ['settings.json']);
           await writeJsonAtomic(settingsPath, settings);
         } else {
+          settingsError = err instanceof Error ? err.message : 'Unreadable JSON';
           damagedFiles.push({
             relativePath: 'settings.json',
-            reason: err instanceof Error ? err.message : 'Unreadable JSON',
+            reason: settingsError,
           });
         }
       }
@@ -402,38 +444,146 @@ export class LibraryStore {
       newerVersionFound !== null
         ? `This library contains files from a newer schema version (v${newerVersionFound}). Update guitar-toolbox before making changes.`
         : null;
+    this.readOnlyKind = newerVersionFound !== null ? 'newer_schema' : 'none';
+
+    // Perform daily backup (first launch each day, keep latest 14 days) when writable
+    let backupWarning: BackupWarning | null = null;
+    if (!readOnlyReason) {
+      try {
+        const backupResult = await runDailyBackupWithReport(resolvedPath, now, meta.libraryId);
+        if (backupResult.status === 'incomplete') {
+          backupWarning = {
+            message: `Daily backup completed with ${backupResult.issues.length} skipped ${
+              backupResult.issues.length === 1 ? 'file' : 'files'
+            } and will retry automatically.`,
+            issues: backupResult.issues,
+          };
+        }
+      } catch (err) {
+        backupWarning = {
+          message: `Daily backup failed: ${err instanceof Error ? err.message : String(err)}`,
+          issues: [],
+        };
+      }
+    }
 
     this.state = {
       libraryPath: resolvedPath,
       meta,
       settings,
+      settingsError,
       documents: documentsResult.records,
       songs: songsResult.records,
       damagedFiles,
+      backupWarning,
       readOnlyReason,
       songIdsWithHistory: Array.from(historyResult.songIds),
       lastPractisedBpmBySongId: historyResult.lastPractisedBpmBySongId,
       practiceRecords: historyResult.records,
     };
 
-    // Perform daily backup (first launch each day, keep latest 14 days) when writable
-    if (!readOnlyReason) {
-      await runDailyBackup(resolvedPath, now, meta.libraryId).catch(() => {
-        // Backup errors should not prevent opening the library
-      });
+    return { status: 'opened', state: this.state };
+  }
+
+  private formatLockLostReason(
+    result: Exclude<VerifyLockResult, { status: 'valid' }>
+  ): { reason: string; kind: 'lock_lost' | 'newer_schema' } {
+    if (result.status === 'newer_schema') {
+      return {
+        reason: `This library lock was updated to a newer schema version (v${result.foundVersion}). Switched to read-only mode.`,
+        kind: 'newer_schema',
+      };
+    }
+    if (result.reason === 'locked_by_other' && result.lock) {
+      return {
+        reason: `Another computer (${result.lock.hostname}) took control of this library. Switched to read-only mode — reopen the library before making changes.`,
+        kind: 'lock_lost',
+      };
+    }
+    return {
+      reason:
+        'This computer no longer holds the library lock (another computer may have modified the library). Switched to read-only mode — reopen the library before making changes.',
+      kind: 'lock_lost',
+    };
+  }
+
+  private transitionToReadOnly(
+    reason: string,
+    kind: 'lock_lost' | 'newer_schema',
+    generation: number
+  ): void {
+    if (this.openGeneration !== generation || !this.state) {
+      return;
+    }
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    this.activeLock = null;
+    this.readOnlyKind = kind;
+    this.state = {
+      ...this.state,
+      readOnlyReason: reason,
+    };
+    this.onStateChange?.(this.state);
+  }
+
+  async refreshLockOnce(now: Date = new Date()): Promise<'refreshed' | 'lost' | 'skipped'> {
+    if (!this.state || !this.activeLock) {
+      return 'skipped';
+    }
+    const generation = this.openGeneration;
+    if (this.inFlightRefresh && this.inFlightRefresh.generation === generation) {
+      return this.inFlightRefresh.promise;
     }
 
-    return { status: 'opened', state: this.state };
+    const checkedPath = this.state.libraryPath;
+    const checkedLock = this.activeLock;
+
+    const run = async (): Promise<'refreshed' | 'lost' | 'skipped'> => {
+      const result = await refreshLibraryLock(checkedPath, checkedLock, now);
+
+      // Ignore stale results if the library was closed, reloaded, or switched while checking
+      if (
+        this.openGeneration !== generation ||
+        !this.state ||
+        this.state.libraryPath !== checkedPath ||
+        !this.activeLock ||
+        this.activeLock.acquiredAt !== checkedLock.acquiredAt
+      ) {
+        return 'skipped';
+      }
+
+      if (result.status === 'refreshed') {
+        this.activeLock = result.lock;
+        return 'refreshed';
+      }
+
+      const { reason, kind } = this.formatLockLostReason(result);
+      this.transitionToReadOnly(reason, kind, generation);
+      return 'lost';
+    };
+
+    const promise = run();
+    this.inFlightRefresh = { generation, promise };
+    try {
+      return await promise;
+    } finally {
+      if (this.inFlightRefresh?.promise === promise) {
+        this.inFlightRefresh = null;
+      }
+    }
   }
 
   async reload(): Promise<OpenLibraryResult> {
     if (!this.state) {
       return { status: 'error', message: 'No library is currently open.' };
     }
-    return this.open(this.state.libraryPath, { force: true });
+    return this.open(this.state.libraryPath, { createIfMissing: false });
   }
 
   async close(): Promise<void> {
+    this.openGeneration += 1;
     if (this.refreshTimer) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
@@ -443,6 +593,7 @@ export class LibraryStore {
       await releaseLibraryLock(this.state.libraryPath, this.deviceId);
     }
     this.activeLock = null;
+    this.readOnlyKind = 'none';
     this.state = null;
   }
 
@@ -490,8 +641,167 @@ export class LibraryStore {
     return this.state;
   }
 
-  async importPdf(sourceFilePath: string): Promise<ImportPdfResult> {
+  private async requireWritableStateVerified(): Promise<LibraryState> {
     const state = this.requireWritableState();
+    if (!this.activeLock) {
+      const reason =
+        'This computer no longer holds the library lock. Switched to read-only mode — reopen the library before making changes.';
+      this.transitionToReadOnly(reason, 'lock_lost', this.openGeneration);
+      throw new Error(reason);
+    }
+    const generation = this.openGeneration;
+    const checkedPath = state.libraryPath;
+    const checkedLock = this.activeLock;
+    const check = await verifyOwnLibraryLock(checkedPath, checkedLock);
+    if (
+      this.openGeneration !== generation ||
+      !this.state ||
+      this.state.libraryPath !== checkedPath
+    ) {
+      throw new Error('Library was closed or switched while saving.');
+    }
+    if (check.status !== 'valid') {
+      const { reason, kind } = this.formatLockLostReason(check);
+      this.transitionToReadOnly(reason, kind, generation);
+      throw new Error(reason);
+    }
+    return this.state;
+  }
+
+  private async requireWritableSettingsVerified(): Promise<LibraryState> {
+    const state = await this.requireWritableStateVerified();
+    if (state.settingsError) {
+      throw new Error(
+        `Settings cannot be saved while settings.json is unreadable (${state.settingsError}). Retry loading settings or reset them first.`
+      );
+    }
+    return state;
+  }
+
+  private requirePracticeDraftState(): LibraryState {
+    if (!this.state) {
+      throw new Error('No library is currently open.');
+    }
+    if (this.readOnlyKind === 'newer_schema' && this.state.readOnlyReason) {
+      throw new Error(this.state.readOnlyReason);
+    }
+    return this.state;
+  }
+
+  async retryLoadSettings(): Promise<LibraryState> {
+    if (!this.state) {
+      throw new Error('No library is currently open.');
+    }
+    const generation = this.openGeneration;
+    const libraryPath = this.state.libraryPath;
+    const now = new Date();
+    let settings: LibrarySettings = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      customTunings: [],
+      metronomePresets: [],
+      updatedAt: now.toISOString(),
+    };
+    let newerVersion: number | null = null;
+
+    try {
+      const rawText = await readLibraryFileText(libraryPath, ['settings.json']);
+      const rawJson: unknown = JSON.parse(rawText);
+      const newer = detectNewerSchemaVersion(rawJson);
+      if (newer !== null) {
+        newerVersion = newer;
+      } else {
+        const parsed = SettingsSchema.safeParse(rawJson);
+        if (!parsed.success) {
+          const reason = 'Invalid settings format';
+          if (this.openGeneration === generation && this.state) {
+            this.state = { ...this.state, settingsError: reason };
+          }
+          throw new Error(`Could not load settings.json: ${reason}`);
+        }
+        settings = parsed.data;
+      }
+    } catch (err) {
+      if (isLibraryPathError(err)) {
+        const reason = 'Symlink is not allowed inside the library';
+        if (this.openGeneration === generation && this.state) {
+          this.state = { ...this.state, settingsError: reason };
+        }
+        throw new Error(`Could not load settings.json: ${reason}`, { cause: err });
+      }
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        if (this.openGeneration === generation && this.state && !this.state.readOnlyReason) {
+          await this.requireWritableStateVerified();
+          const settingsPath = await resolveLibraryPath(libraryPath, ['settings.json']);
+          await writeJsonAtomic(settingsPath, settings);
+        }
+      } else {
+        const reason = err instanceof Error ? err.message : 'Unreadable JSON';
+        if (this.openGeneration === generation && this.state) {
+          this.state = { ...this.state, settingsError: reason };
+        }
+        throw new Error(`Could not load settings.json: ${reason}`, { cause: err });
+      }
+    }
+
+    if (newerVersion !== null) {
+      const readOnlyReason = `This library contains files from a newer schema version (v${newerVersion}). Update guitar-toolbox before making changes.`;
+      this.transitionToReadOnly(readOnlyReason, 'newer_schema', generation);
+      throw new Error(readOnlyReason);
+    }
+
+    if (this.openGeneration !== generation || !this.state) {
+      throw new Error('Library was closed or switched while reloading settings.');
+    }
+
+    this.state = {
+      ...this.state,
+      settings,
+      settingsError: null,
+      damagedFiles: this.state.damagedFiles.filter((d) => d.relativePath !== 'settings.json'),
+    };
+    return this.state;
+  }
+
+  async resetSettings(): Promise<{ state: LibraryState; backupFileName: string | null }> {
+    const state = await this.requireWritableStateVerified();
+    const realRoot = await fs.realpath(state.libraryPath);
+    const rawSettingsPath = path.join(realRoot, 'settings.json');
+    let backupFileName: string | null = null;
+
+    const existingStat = await fs.lstat(rawSettingsPath).catch((err) => {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') return null;
+      throw err;
+    });
+
+    if (existingStat) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const suffix = crypto.randomBytes(3).toString('hex');
+      backupFileName = `settings.backup-${stamp}-${suffix}.json`;
+      await fs.rename(rawSettingsPath, path.join(realRoot, backupFileName));
+    }
+
+    const freshSettings: LibrarySettings = SettingsSchema.parse({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      customTunings: [],
+      metronomePresets: [],
+      updatedAt: new Date().toISOString(),
+    });
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
+    await writeJsonAtomic(settingsPath, freshSettings);
+
+    this.state = {
+      ...state,
+      settings: freshSettings,
+      settingsError: null,
+      damagedFiles: state.damagedFiles.filter((d) => d.relativePath !== 'settings.json'),
+    };
+    return { state: this.state, backupFileName };
+  }
+
+  async importPdf(sourceFilePath: string): Promise<ImportPdfResult> {
+    const state = await this.requireWritableStateVerified();
 
     let sha256: string;
     try {
@@ -565,7 +875,7 @@ export class LibraryStore {
   }
 
   async createSong(rawInput: CreateSongInput): Promise<SongRecord> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableStateVerified();
     const input = CreateSongInputSchema.parse(rawInput);
 
     this.validateSongAttachmentsAndSections(state, input.attachments, input.sections);
@@ -595,7 +905,7 @@ export class LibraryStore {
   }
 
   async updateSong(rawInput: UpdateSongInput): Promise<SongRecord> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableStateVerified();
     const input = UpdateSongInputSchema.parse(rawInput);
 
     const existing = state.songs.find((s) => s.id === input.id);
@@ -630,7 +940,7 @@ export class LibraryStore {
   }
 
   async setSongArchived(songId: string, archived: boolean): Promise<SongRecord> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableStateVerified();
     const safeId = SafeIdSchema.parse(songId);
     const existing = state.songs.find((s) => s.id === safeId);
     if (!existing) {
@@ -650,7 +960,7 @@ export class LibraryStore {
   }
 
   async deleteSong(songId: string): Promise<void> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableStateVerified();
     const safeId = SafeIdSchema.parse(songId);
     const existing = state.songs.find((s) => s.id === safeId);
     if (!existing) {
@@ -787,7 +1097,7 @@ export class LibraryStore {
   }
 
   async saveMetronomePreset(rawInput: SaveMetronomePresetInput): Promise<MetronomePreset[]> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableSettingsVerified();
     const input = SaveMetronomePresetInputSchema.parse(rawInput);
 
     const preset: MetronomePreset = MetronomePresetSchema.parse({
@@ -815,7 +1125,7 @@ export class LibraryStore {
   }
 
   async renameMetronomePreset(presetId: string, rawName: string): Promise<MetronomePreset[]> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableSettingsVerified();
     const name = rawName.trim();
     if (!name || name.length > 80) {
       throw new Error('Preset name must be between 1 and 80 characters.');
@@ -842,7 +1152,7 @@ export class LibraryStore {
   }
 
   async deleteMetronomePreset(presetId: string): Promise<MetronomePreset[]> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableSettingsVerified();
     const nextPresets = state.settings.metronomePresets.filter((p) => p.id !== presetId);
     const updatedSettings: LibrarySettings = SettingsSchema.parse({
       ...state.settings,
@@ -858,7 +1168,7 @@ export class LibraryStore {
   }
 
   async saveCustomTuning(rawInput: SaveCustomTuningInput): Promise<CustomTuning[]> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableSettingsVerified();
     const input = SaveCustomTuningInputSchema.parse(rawInput);
 
     const normalizedNotes: string[] = [];
@@ -897,7 +1207,7 @@ export class LibraryStore {
   }
 
   async deleteCustomTuning(tuningId: string): Promise<CustomTuning[]> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableSettingsVerified();
     const nextTunings = state.settings.customTunings.filter((t) => t.id !== tuningId);
     const updatedSettings: LibrarySettings = SettingsSchema.parse({
       ...state.settings,
@@ -913,7 +1223,7 @@ export class LibraryStore {
   }
 
   buildNewPracticeRecords(rawInputs: readonly SavePracticeRecordInput[]): PracticeRecord[] {
-    this.requireWritableState();
+    this.requirePracticeDraftState();
     const nowIso = new Date().toISOString();
     const defaultGroupId = crypto.randomUUID();
     return rawInputs.map((raw) => {
@@ -939,7 +1249,7 @@ export class LibraryStore {
   }
 
   buildUpdatedPracticeRecord(rawInput: UpdatePracticeRecordInput): PracticeRecord {
-    const state = this.requireWritableState();
+    const state = this.requirePracticeDraftState();
     const input = UpdatePracticeRecordInputSchema.parse(rawInput);
     const existing = state.practiceRecords.find((r) => r.id === input.id);
     if (!existing) {
@@ -965,7 +1275,7 @@ export class LibraryStore {
   }
 
   buildDeletedPracticeRecord(recordId: string): PracticeRecord {
-    const state = this.requireWritableState();
+    const state = this.requirePracticeDraftState();
     const existing = state.practiceRecords.find((r) => r.id === recordId);
     if (!existing) {
       throw new Error(`Practice record not found: ${recordId}`);
@@ -986,7 +1296,7 @@ export class LibraryStore {
    * (id, revision) so retries after a network drop never write duplicates.
    */
   async appendPracticeRecords(records: readonly PracticeRecord[]): Promise<PracticeRecord[]> {
-    const state = this.requireWritableState();
+    const state = await this.requireWritableStateVerified();
     if (records.length === 0) return state.practiceRecords;
 
     // Verify library root is currently accessible (fails fast on disconnected network drive)
@@ -1178,12 +1488,16 @@ const MAX_DAILY_BACKUPS = 14;
  * On the first launch each day, copies all JSON and JSONL files (excluding pdfs/ and lock.json)
  * into backups/YYYY-MM-DD/ with a library-scoped marker file, and prunes only app-created
  * backup folders beyond the latest 14 days.
+ *
+ * Skips and reports individual unreadable/linked files instead of aborting the whole backup,
+ * marks backups with skipped files as incomplete so they are retried on the next launch, and
+ * only ignores a missing sessions folder.
  */
-export async function runDailyBackup(
+export async function runDailyBackupWithReport(
   libraryPath: string,
   now = new Date(),
   expectedLibraryId?: string
-): Promise<boolean> {
+): Promise<DailyBackupResult> {
   const dateKey = formatLocalDate(now);
   const backupsRoot = await resolveLibraryPath(libraryPath, ['backups']);
   const backupsStat = await fs.lstat(backupsRoot).catch((err) => {
@@ -1204,11 +1518,38 @@ export async function runDailyBackup(
   }
 
   const todayDir = await resolveLibraryPath(libraryPath, ['backups', dateKey]);
+  let replaceExistingIncomplete = false;
 
   try {
-    await fs.lstat(todayDir);
-    // Today's backup already exists
-    return false;
+    const existingStat = await fs.lstat(todayDir);
+    if (!existingStat.isDirectory()) {
+      throw new Error(`Cannot run backup: backups/${dateKey} is not a folder.`);
+    }
+    // Check if today's backup has a complete marker for this library
+    try {
+      const markerText = await readLibraryFileText(libraryPath, [
+        'backups',
+        dateKey,
+        BACKUP_MARKER_FILENAME,
+      ]);
+      const parsedMarker = BackupMarkerSchema.safeParse(JSON.parse(markerText));
+      if (
+        parsedMarker.success &&
+        parsedMarker.data.libraryId === libraryId &&
+        parsedMarker.data.complete
+      ) {
+        return { status: 'already_exists', issues: [] };
+      }
+      if (parsedMarker.success && parsedMarker.data.libraryId === libraryId && !parsedMarker.data.complete) {
+        replaceExistingIncomplete = true;
+      } else {
+        // Unmarked or foreign folder: never overwrite it
+        return { status: 'already_exists', issues: [] };
+      }
+    } catch {
+      // Unmarked or unreadable folder: leave it untouched
+      return { status: 'already_exists', issues: [] };
+    }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code !== 'ENOENT') {
@@ -1216,17 +1557,27 @@ export async function runDailyBackup(
     }
   }
 
+  const issues: DamagedFileReport[] = [];
   const tmpDirName = `.tmp-${dateKey}-${crypto.randomUUID()}`;
   const tmpDir = await resolveLibraryPath(libraryPath, ['backups', tmpDirName]);
   await fs.mkdir(tmpDir, { recursive: true });
+
+  const formatIssueReason = (err: unknown): string => {
+    if (isLibraryPathError(err)) {
+      return 'Symbolic link is not allowed inside the library';
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
 
   try {
     // Copy top-level library.json and settings.json
     for (const topFile of ['library.json', 'settings.json']) {
       try {
         await copyLibraryFileToPath(libraryPath, [topFile], path.join(tmpDir, topFile));
-      } catch {
-        // Ignore missing files and skip symbolic links
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') continue;
+        issues.push({ relativePath: topFile, reason: formatIssueReason(err) });
       }
     }
 
@@ -1235,14 +1586,18 @@ export async function runDailyBackup(
       let srcDir: string;
       try {
         srcDir = await resolveLibraryPath(libraryPath, [dirName]);
-      } catch {
+      } catch (err) {
+        issues.push({ relativePath: dirName, reason: formatIssueReason(err) });
         continue;
       }
       const dstDir = path.join(tmpDir, dirName);
       let entries: string[];
       try {
         entries = await fs.readdir(srcDir);
-      } catch {
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT') continue;
+        issues.push({ relativePath: dirName, reason: formatIssueReason(err) });
         continue;
       }
       const jsonFiles = entries.filter((f) => f.endsWith('.json') && !f.startsWith('.tmp-'));
@@ -1255,67 +1610,131 @@ export async function runDailyBackup(
         try {
           await copyLibraryFileToPath(libraryPath, [dirName, f], path.join(dstDir, f));
         } catch (err) {
-          if (isLibraryPathError(err)) {
-            continue;
-          }
           const code = (err as NodeJS.ErrnoException | null)?.code;
-          if (code === 'ENOENT') {
+          if (code === 'ENOENT') continue;
+          issues.push({
+            relativePath: toPosixRelativePath(dirName, f),
+            reason: formatIssueReason(err),
+          });
+        }
+      }
+    }
+
+    // Copy sessions/<deviceId>/*.jsonl (ignore only a missing sessions folder)
+    let sessionsSrc: string | null = null;
+    try {
+      sessionsSrc = await resolveLibraryPath(libraryPath, ['sessions']);
+    } catch (err) {
+      issues.push({ relativePath: 'sessions', reason: formatIssueReason(err) });
+    }
+
+    if (sessionsSrc) {
+      let deviceDirs: string[] | null = null;
+      try {
+        deviceDirs = await fs.readdir(sessionsSrc);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code !== 'ENOENT') {
+          issues.push({ relativePath: 'sessions', reason: formatIssueReason(err) });
+        }
+      }
+
+      if (deviceDirs) {
+        for (const dev of deviceDirs) {
+          const devRel = toPosixRelativePath('sessions', dev);
+          let devSrc: string;
+          try {
+            devSrc = await resolveLibraryPath(libraryPath, ['sessions', dev]);
+          } catch (err) {
+            issues.push({ relativePath: devRel, reason: formatIssueReason(err) });
             continue;
           }
-          throw err;
-        }
-      }
-    }
-
-    // Copy sessions/<deviceId>/*.jsonl
-    try {
-      const sessionsSrc = await resolveLibraryPath(libraryPath, ['sessions']);
-      const deviceDirs = await fs.readdir(sessionsSrc);
-      for (const dev of deviceDirs) {
-        let devSrc: string;
-        try {
-          devSrc = await resolveLibraryPath(libraryPath, ['sessions', dev]);
-        } catch {
-          continue;
-        }
-        const stat = await fs.lstat(devSrc).catch(() => null);
-        if (!stat || !stat.isDirectory()) continue;
-        const files = (await fs.readdir(devSrc)).filter((f) => f.endsWith('.jsonl'));
-        if (files.length === 0) continue;
-        const devDst = path.join(tmpDir, 'sessions', dev);
-        let createdDevDst = false;
-        for (const f of files) {
-          if (!createdDevDst) {
-            await fs.mkdir(devDst, { recursive: true });
-            createdDevDst = true;
-          }
+          let stat;
           try {
-            await copyLibraryFileToPath(libraryPath, ['sessions', dev, f], path.join(devDst, f));
+            stat = await fs.lstat(devSrc);
           } catch (err) {
-            if (isLibraryPathError(err)) {
-              continue;
-            }
             const code = (err as NodeJS.ErrnoException | null)?.code;
-            if (code === 'ENOENT') {
-              continue;
+            if (code !== 'ENOENT') {
+              issues.push({ relativePath: devRel, reason: formatIssueReason(err) });
             }
-            throw err;
+            continue;
+          }
+          if (!stat.isDirectory()) continue;
+
+          let devFiles: string[];
+          try {
+            devFiles = (await fs.readdir(devSrc)).filter((f) => f.endsWith('.jsonl'));
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code;
+            if (code !== 'ENOENT') {
+              issues.push({ relativePath: devRel, reason: formatIssueReason(err) });
+            }
+            continue;
+          }
+
+          if (devFiles.length === 0) continue;
+          const devDst = path.join(tmpDir, 'sessions', dev);
+          let createdDevDst = false;
+          for (const f of devFiles) {
+            if (!createdDevDst) {
+              await fs.mkdir(devDst, { recursive: true });
+              createdDevDst = true;
+            }
+            try {
+              await copyLibraryFileToPath(libraryPath, ['sessions', dev, f], path.join(devDst, f));
+            } catch (err) {
+              const code = (err as NodeJS.ErrnoException | null)?.code;
+              if (code === 'ENOENT') continue;
+              issues.push({
+                relativePath: toPosixRelativePath('sessions', dev, f),
+                reason: formatIssueReason(err),
+              });
+            }
           }
         }
       }
-    } catch {
-      // No sessions yet or sessions folder invalid
     }
 
+    const complete = issues.length === 0;
     const marker = BackupMarkerSchema.parse({
       schemaVersion: CURRENT_SCHEMA_VERSION,
       libraryId,
       backupDate: dateKey,
       createdAt: now.toISOString(),
+      complete,
     });
     await writeJsonAtomic(path.join(tmpDir, BACKUP_MARKER_FILENAME), marker);
 
-    await fs.rename(tmpDir, todayDir);
+    if (replaceExistingIncomplete) {
+      const existingFiles = await listBackupRelativeFiles(todayDir);
+      const newFiles = await listBackupRelativeFiles(tmpDir);
+      let losesFiles = false;
+      for (const rel of existingFiles) {
+        if (!newFiles.has(rel)) {
+          losesFiles = true;
+          break;
+        }
+      }
+      if (losesFiles) {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        return { status: 'incomplete', issues };
+      }
+
+      const staleDir = await resolveLibraryPath(libraryPath, [
+        'backups',
+        `.stale-${dateKey}-${crypto.randomUUID()}`,
+      ]);
+      await fs.rename(todayDir, staleDir);
+      try {
+        await fs.rename(tmpDir, todayDir);
+      } catch (err) {
+        await fs.rename(staleDir, todayDir).catch(() => {});
+        throw err;
+      }
+      await fs.rm(staleDir, { recursive: true, force: true }).catch(() => {});
+    } else {
+      await fs.rename(tmpDir, todayDir);
+    }
   } catch (err) {
     await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     throw err;
@@ -1364,7 +1783,44 @@ export async function runDailyBackup(
     // Best-effort prune
   }
 
-  return true;
+  return { status: issues.length === 0 ? 'created' : 'incomplete', issues };
+}
+
+async function listBackupRelativeFiles(
+  rootDir: string,
+  prefix = ''
+): Promise<Set<string>> {
+  const files = new Set<string>();
+  const currentDir = prefix ? path.join(rootDir, prefix) : rootDir;
+  let entries: string[];
+  try {
+    entries = await fs.readdir(currentDir);
+  } catch {
+    return files;
+  }
+  for (const name of entries) {
+    if (!prefix && name === BACKUP_MARKER_FILENAME) continue;
+    const rel = prefix ? `${prefix}/${name}` : name;
+    const full = path.join(currentDir, name);
+    const stat = await fs.lstat(full).catch(() => null);
+    if (!stat) continue;
+    if (stat.isDirectory()) {
+      const nested = await listBackupRelativeFiles(rootDir, rel);
+      for (const f of nested) files.add(f);
+    } else if (stat.isFile()) {
+      files.add(rel);
+    }
+  }
+  return files;
+}
+
+export async function runDailyBackup(
+  libraryPath: string,
+  now = new Date(),
+  expectedLibraryId?: string
+): Promise<boolean> {
+  const result = await runDailyBackupWithReport(libraryPath, now, expectedLibraryId);
+  return result.status === 'created' || result.status === 'incomplete';
 }
 
 function deriveHistorySummaries(mergedRecords: readonly PracticeRecord[]): {

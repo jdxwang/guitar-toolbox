@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -9,7 +10,7 @@ import {
 } from '../../core/schemas';
 import { writeJsonAtomic } from './atomicWrite';
 
-const RECOVERY_FILENAME = 'recovery.json';
+const LEGACY_RECOVERY_FILENAME = 'recovery.json';
 const PENDING_QUEUE_FILENAME = 'pending-practice.json';
 
 const PendingEntrySchema = z.object({
@@ -19,23 +20,32 @@ const PendingEntrySchema = z.object({
 });
 export type PendingPracticeEntry = z.infer<typeof PendingEntrySchema>;
 
-const PendingQueueFileSchema = z.object({
-  schemaVersion: z.literal(1),
-  entries: z.array(PendingEntrySchema).default([]),
-});
+function makeCorruptSuffix(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${stamp}-${suffix}`;
+}
 
 export class LocalPracticeStore {
-  private readonly recoveryPath: string;
+  private readonly userDataDir: string;
+  private readonly legacyRecoveryPath: string;
   private readonly pendingQueuePath: string;
 
   constructor(userDataDir: string) {
-    this.recoveryPath = path.join(userDataDir, RECOVERY_FILENAME);
+    this.userDataDir = userDataDir;
+    this.legacyRecoveryPath = path.join(userDataDir, LEGACY_RECOVERY_FILENAME);
     this.pendingQueuePath = path.join(userDataDir, PENDING_QUEUE_FILENAME);
   }
 
-  async loadRecovery(): Promise<RecoverySnapshot | null> {
+  private getRecoveryPathForLibrary(libraryPath: string): string {
+    const normalized = path.resolve(libraryPath);
+    const hash = crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
+    return path.join(this.userDataDir, `recovery-${hash}.json`);
+  }
+
+  private async readRecoveryFile(filePath: string): Promise<RecoverySnapshot | null> {
     try {
-      const raw = await fs.readFile(this.recoveryPath, 'utf8');
+      const raw = await fs.readFile(filePath, 'utf8');
       const parsed: unknown = JSON.parse(raw);
       const res = RecoverySnapshotSchema.safeParse(parsed);
       return res.success ? res.data : null;
@@ -44,24 +54,107 @@ export class LocalPracticeStore {
     }
   }
 
-  async saveRecovery(snapshot: RecoverySnapshot): Promise<void> {
-    const validated = RecoverySnapshotSchema.parse(snapshot);
-    await writeJsonAtomic(this.recoveryPath, validated);
+  async loadRecovery(libraryPath?: string): Promise<RecoverySnapshot | null> {
+    if (libraryPath) {
+      const normalized = path.resolve(libraryPath);
+      const perLibrary = await this.readRecoveryFile(this.getRecoveryPathForLibrary(normalized));
+      if (perLibrary && path.resolve(perLibrary.libraryPath) === normalized) {
+        return perLibrary;
+      }
+      const legacy = await this.readRecoveryFile(this.legacyRecoveryPath);
+      if (legacy && path.resolve(legacy.libraryPath) === normalized) {
+        return legacy;
+      }
+      return null;
+    }
+    return this.readRecoveryFile(this.legacyRecoveryPath);
   }
 
-  async clearRecovery(): Promise<void> {
-    await fs.unlink(this.recoveryPath).catch(() => {});
+  async saveRecovery(snapshot: RecoverySnapshot): Promise<void> {
+    const validated = RecoverySnapshotSchema.parse(snapshot);
+    const targetPath = this.getRecoveryPathForLibrary(validated.libraryPath);
+    await writeJsonAtomic(targetPath, validated);
+  }
+
+  async clearRecovery(libraryPath?: string): Promise<void> {
+    if (libraryPath) {
+      const normalized = path.resolve(libraryPath);
+      await fs.unlink(this.getRecoveryPathForLibrary(normalized)).catch(() => {});
+      const legacy = await this.readRecoveryFile(this.legacyRecoveryPath);
+      if (legacy && path.resolve(legacy.libraryPath) === normalized) {
+        await fs.unlink(this.legacyRecoveryPath).catch(() => {});
+      }
+      return;
+    }
+    await fs.unlink(this.legacyRecoveryPath).catch(() => {});
+  }
+
+  private async renameCorruptPendingQueue(): Promise<string> {
+    const backupPath = path.join(
+      this.userDataDir,
+      `pending-practice.corrupt-${makeCorruptSuffix()}.json`
+    );
+    await fs.rename(this.pendingQueuePath, backupPath);
+    return backupPath;
   }
 
   async loadPendingEntries(): Promise<PendingPracticeEntry[]> {
+    let raw: string;
     try {
-      const raw = await fs.readFile(this.pendingQueuePath, 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      const res = PendingQueueFileSchema.safeParse(parsed);
-      return res.success ? res.data.entries : [];
+      raw = await fs.readFile(this.pendingQueuePath, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        return [];
+      }
+      throw err;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
     } catch {
+      await this.renameCorruptPendingQueue();
       return [];
     }
+
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      (parsed as { schemaVersion?: unknown }).schemaVersion !== 1 ||
+      !Array.isArray((parsed as { entries?: unknown }).entries)
+    ) {
+      await this.renameCorruptPendingQueue();
+      return [];
+    }
+
+    const rawEntries = (parsed as { entries: unknown[] }).entries;
+    const validEntries: PendingPracticeEntry[] = [];
+    let invalidCount = 0;
+
+    for (const item of rawEntries) {
+      const res = PendingEntrySchema.safeParse(item);
+      if (res.success) {
+        validEntries.push(res.data);
+      } else {
+        invalidCount += 1;
+      }
+    }
+
+    if (invalidCount > 0) {
+      // Preserve the original file before rewriting with only valid entries
+      const backupPath = path.join(
+        this.userDataDir,
+        `pending-practice.corrupt-${makeCorruptSuffix()}.json`
+      );
+      await fs.writeFile(backupPath, raw, 'utf8');
+      await writeJsonAtomic(this.pendingQueuePath, {
+        schemaVersion: 1,
+        entries: validEntries,
+      });
+    }
+
+    return validEntries;
   }
 
   async getPendingCount(libraryPath?: string): Promise<number> {

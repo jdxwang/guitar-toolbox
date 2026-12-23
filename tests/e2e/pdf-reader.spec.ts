@@ -85,7 +85,7 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
 
     // Open / create library
     await page.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(page.getByTestId('empty-selection')).toBeVisible();
 
     // Import Songbook20 and Mixed5, create songs

@@ -22,6 +22,7 @@ export const BackupMarkerSchema = z.object({
   libraryId: SafeIdSchema,
   backupDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   createdAt: z.string().datetime(),
+  complete: z.boolean().default(true),
 });
 export type BackupMarker = z.infer<typeof BackupMarkerSchema>;
 

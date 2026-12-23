@@ -302,9 +302,9 @@ test('PDF security: PDF with script/link/embedded file triggers none; damaged PD
       await d.dismiss();
     });
 
-    // Open library
+    // Create library
     await page.getByLabel('Or enter a library folder path').fill(libraryDir);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(page.getByTestId('empty-selection')).toBeVisible();
 
     // Import malicious-feature PDF and healthy PDF

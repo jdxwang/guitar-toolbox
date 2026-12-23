@@ -68,6 +68,10 @@ export const App: React.FC = () => {
   const [library, setLibrary] = useState<LibraryState | null>(null);
   const [manualPath, setManualPath] = useState('');
   const [openError, setOpenError] = useState<string | null>(null);
+  const [missingLibrary, setMissingLibrary] = useState<{
+    libraryPath: string;
+    reason: string;
+  } | null>(null);
 
   // Modals / prompts
   const [lockPrompt, setLockPrompt] = useState<{ libraryPath: string; lock: LibraryLock } | null>(
@@ -79,6 +83,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const [duplicateDocPrompt, setDuplicateDocPrompt] = useState<DocumentRecord | null>(null);
   const [deleteConfirmSong, setDeleteConfirmSong] = useState<SongRecord | null>(null);
+  const [switchLibraryPrompt, setSwitchLibraryPrompt] = useState(false);
+  const [pendingSwitchAfterSave, setPendingSwitchAfterSave] = useState(false);
   const [editorState, setEditorState] = useState<
     | { mode: 'create'; initialDocumentId?: string }
     | { mode: 'edit'; song: SongRecord }
@@ -95,6 +101,8 @@ export const App: React.FC = () => {
   const readerJumpRef = useRef<((songPage: number) => void) | null>(null);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [damagedExpanded, setDamagedExpanded] = useState(false);
+  const [backupWarningExpanded, setBackupWarningExpanded] = useState(false);
+  const [confirmResetSettings, setConfirmResetSettings] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Metronome state
@@ -183,11 +191,20 @@ export const App: React.FC = () => {
     return window.guitarToolbox.onFullScreenChange(setIsFullScreen);
   }, []);
 
+  useEffect(() => {
+    return window.guitarToolbox.onLibraryStateChange((nextState) => {
+      setLibrary(nextState);
+    });
+  }, []);
+
   const handleOpenResult = useCallback((result: OpenLibraryResult) => {
     setOpenError(null);
+    setMissingLibrary(null);
     setLockPrompt(null);
     setNewerSchemaPrompt(null);
     setActionError(null);
+    setConfirmResetSettings(false);
+    setBackupWarningExpanded(false);
 
     if (result.status === 'opened') {
       setLibrary(result.state);
@@ -196,7 +213,7 @@ export const App: React.FC = () => {
         prev && result.state.songs.some((s) => s.id === prev) ? prev : null
       );
       void window.guitarToolbox
-        .loadRecoverySnapshot()
+        .loadRecoverySnapshot(result.state.libraryPath)
         .then((snap) => {
           if (snap && snap.libraryPath === result.state.libraryPath) {
             setRecoveryPrompt(snap);
@@ -231,6 +248,10 @@ export const App: React.FC = () => {
         .catch(() => {});
       return;
     }
+    if (result.status === 'not_found') {
+      setMissingLibrary({ libraryPath: result.libraryPath, reason: result.reason });
+      return;
+    }
     if (result.status === 'locked') {
       setLockPrompt({ libraryPath: result.libraryPath, lock: result.lock });
       return;
@@ -252,10 +273,13 @@ export const App: React.FC = () => {
   }, []);
 
   const openLibraryPath = useCallback(
-    async (targetPath: string, force = false) => {
+    async (
+      targetPath: string,
+      options?: { force?: boolean; createIfMissing?: boolean }
+    ) => {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
-      const result = await window.guitarToolbox.openLibrary(trimmed, { force });
+      const result = await window.guitarToolbox.openLibrary(trimmed, options);
       handleOpenResult(result);
     },
     [handleOpenResult]
@@ -267,12 +291,23 @@ export const App: React.FC = () => {
       if (!trimmed) return;
       const confirmed = await window.guitarToolbox.confirmLibraryFolder(trimmed);
       if (!confirmed) return;
-      await openLibraryPath(trimmed);
+      await openLibraryPath(trimmed, { createIfMissing: false });
     },
     [openLibraryPath]
   );
 
-  // Boot: load local config and reopen saved library if present
+  const createManualLibraryPath = useCallback(
+    async (targetPath: string) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) return;
+      const confirmed = await window.guitarToolbox.confirmCreateLibrary(trimmed);
+      if (!confirmed) return;
+      await openLibraryPath(trimmed, { createIfMissing: true });
+    },
+    [openLibraryPath]
+  );
+
+  // Boot: load local config and reopen saved library if present (never auto-create if missing)
   useEffect(() => {
     let active = true;
     async function init() {
@@ -284,7 +319,9 @@ export const App: React.FC = () => {
         setStartTimerWithMetronome(cfg.startTimerWithMetronome);
         if (cfg.libraryPath) {
           setManualPath(cfg.libraryPath);
-          const result = await window.guitarToolbox.openLibrary(cfg.libraryPath);
+          const result = await window.guitarToolbox.openLibrary(cfg.libraryPath, {
+            createIfMissing: false,
+          });
           if (!active) return;
           handleOpenResult(result);
         }
@@ -351,9 +388,9 @@ export const App: React.FC = () => {
     if (drafts.length > 0) {
       setSavePanelDrafts({ drafts, isRecovery: false });
     } else {
-      void window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+      void window.guitarToolbox.clearRecoverySnapshot(library?.libraryPath).catch(() => {});
     }
-  }, []);
+  }, [library]);
 
   const handleChangeBpm = useCallback((nextBpm: number) => {
     const clamped = clampBpm(nextBpm);
@@ -575,9 +612,9 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Retry queued practice records every 5 seconds while disconnected
+  // Retry queued practice records every 5 seconds while disconnected (skip while read-only)
   useEffect(() => {
-    if (pendingPracticeCount <= 0 || !library) return;
+    if (pendingPracticeCount <= 0 || !library || library.readOnlyReason) return;
     const retryTimer = window.setInterval(() => {
       void handleRetryPendingPractice();
     }, 5000);
@@ -627,20 +664,45 @@ export const App: React.FC = () => {
     []
   );
 
+  const performSwitchLibrary = useCallback(async () => {
+    if (timerEngineRef.current.getStatus() !== 'idle') {
+      timerEngineRef.current.stop(Date.now());
+    }
+    setTimerStatus('idle');
+    setTimerDisplaySeconds(0);
+    setSavePanelDrafts(null);
+    setRecoveryPrompt(null);
+    setConfirmDiscardRecovery(false);
+    setSwitchLibraryPrompt(false);
+    setPendingSwitchAfterSave(false);
+    setPendingPracticeCount(0);
+    setPendingPracticeError(null);
+    await window.guitarToolbox.closeLibrary();
+    setLibrary(null);
+    setSelectedSongId(null);
+    setSelectedSectionId('');
+  }, []);
+
   const handleSaveSessionRecords = useCallback(
     async (inputs: SavePracticeRecordInput[]) => {
       const res = await window.guitarToolbox.savePracticeRecords(inputs);
       applyPracticeSaveResult(res);
-      await window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+      await window.guitarToolbox.clearRecoverySnapshot(library?.libraryPath).catch(() => {});
       setSavePanelDrafts(null);
+      if (pendingSwitchAfterSave) {
+        await performSwitchLibrary();
+      }
     },
-    [applyPracticeSaveResult]
+    [applyPracticeSaveResult, library, pendingSwitchAfterSave, performSwitchLibrary]
   );
 
   const handleDiscardSession = useCallback(() => {
     setSavePanelDrafts(null);
-    void window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
-  }, []);
+    void window.guitarToolbox.clearRecoverySnapshot(library?.libraryPath).catch(() => {});
+    if (pendingSwitchAfterSave) {
+      void performSwitchLibrary();
+    }
+  }, [library, pendingSwitchAfterSave, performSwitchLibrary]);
 
   const handleCreateManualRecord = useCallback(
     async (input: SavePracticeRecordInput) => {
@@ -700,6 +762,7 @@ export const App: React.FC = () => {
         newerSchemaPrompt ||
         duplicateDocPrompt ||
         deleteConfirmSong ||
+        switchLibraryPrompt ||
         savePanelDrafts ||
         recoveryPrompt ||
         historyOpen
@@ -748,6 +811,7 @@ export const App: React.FC = () => {
     newerSchemaPrompt,
     duplicateDocPrompt,
     deleteConfirmSong,
+    switchLibraryPrompt,
     savePanelDrafts,
     recoveryPrompt,
     historyOpen,
@@ -852,15 +916,56 @@ export const App: React.FC = () => {
     const folder = await window.guitarToolbox.chooseLibraryFolder();
     if (folder) {
       setManualPath(folder);
-      await openLibraryPath(folder);
+      await openLibraryPath(folder, { createIfMissing: false });
     }
   };
 
+  const handleChooseCreateFolder = async () => {
+    const folder = await window.guitarToolbox.chooseCreateLibraryFolder();
+    if (folder) {
+      setManualPath(folder);
+      await openLibraryPath(folder, { createIfMissing: true });
+    }
+  };
+
+  const handleReopenLibrary = async () => {
+    setActionError(null);
+    const result = await window.guitarToolbox.reloadLibrary();
+    handleOpenResult(result);
+  };
+
   const handleSwitchLibrary = async () => {
-    await window.guitarToolbox.closeLibrary();
-    setLibrary(null);
-    setSelectedSongId(null);
-    setSelectedSectionId('');
+    if (timerEngineRef.current.getStatus() !== 'idle') {
+      setSwitchLibraryPrompt(true);
+      return;
+    }
+    if (savePanelDrafts) {
+      setPendingSwitchAfterSave(true);
+      return;
+    }
+    await performSwitchLibrary();
+  };
+
+  const handleRetryLoadSettings = async () => {
+    setActionError(null);
+    try {
+      const nextState = await window.guitarToolbox.retryLoadSettings();
+      setLibrary(nextState);
+      setConfirmResetSettings(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not reload settings.json.');
+    }
+  };
+
+  const handleResetSettings = async () => {
+    setActionError(null);
+    try {
+      const { state: nextState } = await window.guitarToolbox.resetSettings();
+      setLibrary(nextState);
+      setConfirmResetSettings(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not reset settings.json.');
+    }
   };
 
   const handleToggleTheme = async () => {
@@ -954,6 +1059,7 @@ export const App: React.FC = () => {
       newerSchemaPrompt ||
       duplicateDocPrompt ||
       deleteConfirmSong ||
+      switchLibraryPrompt ||
       savePanelDrafts ||
       recoveryPrompt ||
       historyOpen
@@ -1102,8 +1208,95 @@ export const App: React.FC = () => {
 
         <main className="main-pane">
           {library && library.readOnlyReason && (
-            <div className="banner" role="alert">
-              <strong>Read-only mode:</strong> {library.readOnlyReason}
+            <div className="banner" role="alert" data-testid="read-only-banner">
+              <div className="banner-header">
+                <span>
+                  <strong>Read-only mode:</strong> {library.readOnlyReason}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void handleReopenLibrary()}
+                >
+                  Reopen Library
+                </button>
+              </div>
+            </div>
+          )}
+
+          {library && library.settingsError && (
+            <div className="banner" role="alert" data-testid="settings-error-banner">
+              <div className="banner-header">
+                <span>
+                  <strong>Settings could not be loaded:</strong> {library.settingsError}. Saving
+                  presets and custom tunings is disabled to protect your existing{' '}
+                  <code>settings.json</code>.
+                </span>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void handleRetryLoadSettings()}
+                  >
+                    Retry
+                  </button>
+                  {!isReadOnly &&
+                    (confirmResetSettings ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          onClick={() => void handleResetSettings()}
+                        >
+                          Backup &amp; Reset Settings
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setConfirmResetSettings(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setConfirmResetSettings(true)}
+                      >
+                        Reset Settings
+                      </button>
+                    ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {library && library.backupWarning && (
+            <div className="banner" role="alert" data-testid="backup-warning-banner">
+              <div className="banner-header">
+                <span>
+                  <strong>Backup warning:</strong> {library.backupWarning.message}
+                </span>
+                {library.backupWarning.issues.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setBackupWarningExpanded((v) => !v)}
+                  >
+                    {backupWarningExpanded ? 'Hide details' : 'Show details'}
+                  </button>
+                )}
+              </div>
+              {backupWarningExpanded && library.backupWarning.issues.length > 0 && (
+                <ul className="banner-list">
+                  {library.backupWarning.issues.map((issue) => (
+                    <li key={issue.relativePath}>
+                      <code>{issue.relativePath}</code>: {issue.reason}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -1202,10 +1395,48 @@ export const App: React.FC = () => {
               ) : !library ? (
                 <div className="center-card" data-testid="welcome-card">
                   <h1>guitar-toolbox</h1>
-                  <p className="muted">
-                    Choose an existing shared library folder or create a new one. Your library
-                    location is remembered separately on each computer.
-                  </p>
+                  {missingLibrary ? (
+                    <div data-testid="library-not-found" style={{ marginTop: 12 }}>
+                      <div
+                        className="banner"
+                        role="alert"
+                        style={{ marginBottom: 14, borderRadius: 6 }}
+                      >
+                        <div>
+                          <strong>Library not found</strong>
+                        </div>
+                        <div style={{ marginTop: 4 }}>{missingLibrary.reason}</div>
+                        <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
+                          <code>{missingLibrary.libraryPath}</code>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={() =>
+                            void openLibraryPath(missingLibrary.libraryPath, {
+                              createIfMissing: false,
+                            })
+                          }
+                        >
+                          Retry
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleChooseFolder()}
+                        >
+                          Choose Another Folder…
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="muted">
+                      Choose an existing shared library folder or create a new one. Your library
+                      location is remembered separately on each computer.
+                    </p>
+                  )}
 
                   {openError && (
                     <div
@@ -1218,13 +1449,26 @@ export const App: React.FC = () => {
                   )}
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 18 }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => void handleChooseFolder()}
-                    >
-                      Choose or Create Library Folder…
-                    </button>
+                    {!missingLibrary && (
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ flex: 1 }}
+                          onClick={() => void handleChooseFolder()}
+                        >
+                          Open Library Folder…
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ flex: 1 }}
+                          onClick={() => void handleChooseCreateFolder()}
+                        >
+                          Create New Library…
+                        </button>
+                      </div>
+                    )}
 
                     <div className="form-field">
                       <label htmlFor="manual-library-path">Or enter a library folder path</label>
@@ -1244,6 +1488,14 @@ export const App: React.FC = () => {
                           onClick={() => void openManualLibraryPath(manualPath)}
                         >
                           Open
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={!manualPath.trim()}
+                          onClick={() => void createManualLibraryPath(manualPath)}
+                        >
+                          Create Library
                         </button>
                       </div>
                     </div>
@@ -1292,6 +1544,7 @@ export const App: React.FC = () => {
               customTunings={library?.settings.customTunings ?? []}
               selectedSong={selectedSong}
               isReadOnly={isReadOnly}
+              settingsReadOnly={Boolean(library?.settingsError)}
               onChangeExplore={setFretboardExplore}
               onSaveToSong={handleSaveFretboardToSong}
               onSaveCustomTuning={handleSaveCustomTuning}
@@ -1307,7 +1560,7 @@ export const App: React.FC = () => {
           config={metronomeConfig}
           volume={volume}
           presets={library?.settings.metronomePresets ?? []}
-          canEditPresets={Boolean(library && !isReadOnly)}
+          canEditPresets={Boolean(library && !isReadOnly && !library.settingsError)}
           onChangeTimeSignature={handleChangeTimeSignature}
           onChangeAccents={handleChangeAccents}
           onChangeSubdivision={handleChangeSubdivision}
@@ -1505,7 +1758,12 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => void openLibraryPath(lockPrompt.libraryPath, true)}
+                onClick={() =>
+                  void openLibraryPath(lockPrompt.libraryPath, {
+                    force: true,
+                    createIfMissing: false,
+                  })
+                }
               >
                 Open Anyway
               </button>
@@ -1640,7 +1898,9 @@ export const App: React.FC = () => {
                     onClick={() => {
                       setRecoveryPrompt(null);
                       setConfirmDiscardRecovery(false);
-                      void window.guitarToolbox.clearRecoverySnapshot().catch(() => {});
+                      void window.guitarToolbox
+                        .clearRecoverySnapshot(library.libraryPath)
+                        .catch(() => {});
                     }}
                   >
                     Confirm Discard
@@ -1676,6 +1936,72 @@ export const App: React.FC = () => {
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {switchLibraryPrompt && library && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Active practice session"
+          data-testid="switch-library-modal"
+        >
+          <div className="modal modal-sm">
+            <div className="modal-header">
+              <h2>Active Practice Session</h2>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0 }}>
+                You have an active practice timer in this library. Save or discard the current
+                session before switching to another library.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setSwitchLibraryPrompt(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const libPath = library.libraryPath;
+                  if (timerEngineRef.current.getStatus() !== 'idle') {
+                    timerEngineRef.current.stop(Date.now());
+                  }
+                  void window.guitarToolbox.clearRecoverySnapshot(libPath).catch(() => {});
+                  void performSwitchLibrary();
+                }}
+              >
+                Discard &amp; Switch
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setSwitchLibraryPrompt(false);
+                  const drafts = timerEngineRef.current.stop(Date.now());
+                  setTimerStatus('idle');
+                  setTimerDisplaySeconds(0);
+                  if (drafts.length > 0) {
+                    setPendingSwitchAfterSave(true);
+                    setSavePanelDrafts({ drafts, isRecovery: false });
+                  } else {
+                    void window.guitarToolbox
+                      .clearRecoverySnapshot(library.libraryPath)
+                      .catch(() => {});
+                    void performSwitchLibrary();
+                  }
+                }}
+              >
+                Review &amp; Save
+              </button>
             </div>
           </div>
         </div>

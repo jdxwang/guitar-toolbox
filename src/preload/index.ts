@@ -18,12 +18,29 @@ const api: GuitarToolboxApi = {
   setStartTimerWithMetronome: (enabled: boolean) =>
     ipcRenderer.invoke('app:setStartTimerWithMetronome', enabled),
   chooseLibraryFolder: () => ipcRenderer.invoke('library:chooseFolder'),
+  chooseCreateLibraryFolder: () => ipcRenderer.invoke('library:chooseCreateFolder'),
   confirmLibraryFolder: (libraryPath: string) =>
     ipcRenderer.invoke('library:confirmFolder', libraryPath),
-  openLibrary: (libraryPath: string, options?: { force?: boolean }) =>
-    ipcRenderer.invoke('library:open', libraryPath, options),
+  confirmCreateLibrary: (libraryPath: string) =>
+    ipcRenderer.invoke('library:confirmCreate', libraryPath),
+  openLibrary: (
+    libraryPath: string,
+    options?: { force?: boolean; createIfMissing?: boolean }
+  ) => ipcRenderer.invoke('library:open', libraryPath, options),
   reloadLibrary: () => ipcRenderer.invoke('library:reload'),
   closeLibrary: () => ipcRenderer.invoke('library:close'),
+  onLibraryStateChange: (listener: (state: import('../core/ipc').LibraryState) => void) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      value: import('../core/ipc').LibraryState
+    ) => listener(value);
+    ipcRenderer.on('library:stateChanged', handler);
+    return () => {
+      ipcRenderer.removeListener('library:stateChanged', handler);
+    };
+  },
+  retryLoadSettings: () => ipcRenderer.invoke('settings:retryLoad'),
+  resetSettings: () => ipcRenderer.invoke('settings:reset'),
   pickAndImportPdf: () => ipcRenderer.invoke('library:pickAndImportPdf'),
   ...(process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1'
     ? {
@@ -31,6 +48,7 @@ const api: GuitarToolboxApi = {
           ipcRenderer.invoke('library:importPdfFromPath', sourceFilePath),
         simulatePowerSuspend: (suspendMs?: number) =>
           ipcRenderer.invoke('test:simulatePowerSuspend', suspendMs),
+        simulatePowerResume: () => ipcRenderer.invoke('test:simulatePowerResume'),
       }
     : {}),
   readDocumentPdfBytes: (documentId: string) =>
@@ -81,10 +99,12 @@ const api: GuitarToolboxApi = {
     ipcRenderer.invoke('practice:deleteRecord', recordId),
   getPendingPracticeCount: () => ipcRenderer.invoke('practice:getPendingCount'),
   flushPendingPractice: () => ipcRenderer.invoke('practice:flushPending'),
-  loadRecoverySnapshot: () => ipcRenderer.invoke('practice:loadRecovery'),
+  loadRecoverySnapshot: (libraryPath?: string) =>
+    ipcRenderer.invoke('practice:loadRecovery', libraryPath),
   saveRecoverySnapshot: (snapshot: RecoverySnapshot) =>
     ipcRenderer.invoke('practice:saveRecovery', snapshot),
-  clearRecoverySnapshot: () => ipcRenderer.invoke('practice:clearRecovery'),
+  clearRecoverySnapshot: (libraryPath?: string) =>
+    ipcRenderer.invoke('practice:clearRecovery', libraryPath),
 };
 
 contextBridge.exposeInMainWorld('guitarToolbox', api);

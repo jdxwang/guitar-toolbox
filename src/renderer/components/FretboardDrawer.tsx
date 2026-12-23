@@ -26,6 +26,7 @@ interface FretboardDrawerProps {
   customTunings: CustomTuning[];
   selectedSong: SongRecord | null;
   isReadOnly: boolean;
+  settingsReadOnly?: boolean;
   onChangeExplore: (next: FretboardExploreState) => void;
   onSaveToSong: (state: FretboardExploreState) => Promise<void>;
   onSaveCustomTuning: (input: SaveCustomTuningInput) => Promise<void>;
@@ -41,6 +42,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
   customTunings,
   selectedSong,
   isReadOnly,
+  settingsReadOnly = false,
   onChangeExplore,
   onSaveToSong,
   onSaveCustomTuning,
@@ -210,7 +212,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             </select>
           </label>
 
-          {!isReadOnly && (
+          {!isReadOnly && !settingsReadOnly && (
             <button
               type="button"
               className="btn btn-sm"
@@ -221,7 +223,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             </button>
           )}
 
-          {activeTuning.isCustom && !isReadOnly && (
+          {activeTuning.isCustom && !isReadOnly && !settingsReadOnly && (
             <button
               type="button"
               className="btn btn-sm btn-danger"

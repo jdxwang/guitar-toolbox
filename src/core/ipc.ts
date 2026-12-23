@@ -32,13 +32,20 @@ export interface DamagedFileReport {
   reason: string;
 }
 
+export interface BackupWarning {
+  message: string;
+  issues: DamagedFileReport[];
+}
+
 export interface LibraryState {
   libraryPath: string;
   meta: LibraryMeta;
   settings: LibrarySettings;
+  settingsError: string | null;
   documents: DocumentRecord[];
   songs: SongRecord[];
   damagedFiles: DamagedFileReport[];
+  backupWarning: BackupWarning | null;
   readOnlyReason: string | null;
   songIdsWithHistory: string[];
   lastPractisedBpmBySongId: Record<string, number>;
@@ -47,6 +54,7 @@ export interface LibraryState {
 
 export type OpenLibraryResult =
   | { status: 'opened'; state: LibraryState }
+  | { status: 'not_found'; libraryPath: string; reason: string }
   | { status: 'locked'; libraryPath: string; lock: LibraryLock }
   | { status: 'newer_schema'; libraryPath: string; foundVersion: number }
   | { status: 'inside_git_repo'; libraryPath: string; gitRoot: string }
@@ -163,10 +171,18 @@ export interface GuitarToolboxApi {
   setVolume: (volume: number) => Promise<AppConfigSnapshot>;
   setStartTimerWithMetronome: (enabled: boolean) => Promise<AppConfigSnapshot>;
   chooseLibraryFolder: () => Promise<string | null>;
+  chooseCreateLibraryFolder: () => Promise<string | null>;
   confirmLibraryFolder: (libraryPath: string) => Promise<boolean>;
-  openLibrary: (libraryPath: string, options?: { force?: boolean }) => Promise<OpenLibraryResult>;
+  confirmCreateLibrary: (libraryPath: string) => Promise<boolean>;
+  openLibrary: (
+    libraryPath: string,
+    options?: { force?: boolean; createIfMissing?: boolean }
+  ) => Promise<OpenLibraryResult>;
   reloadLibrary: () => Promise<OpenLibraryResult>;
   closeLibrary: () => Promise<void>;
+  onLibraryStateChange: (listener: (state: LibraryState) => void) => () => void;
+  retryLoadSettings: () => Promise<LibraryState>;
+  resetSettings: () => Promise<{ state: LibraryState; backupFileName: string | null }>;
   pickAndImportPdf: () => Promise<ImportPdfResult>;
   importPdfFromPath?: (sourceFilePath: string) => Promise<ImportPdfResult>;
   readDocumentPdfBytes: (documentId: string) => Promise<Uint8Array>;
@@ -192,8 +208,9 @@ export interface GuitarToolboxApi {
   deletePracticeRecord: (recordId: string) => Promise<SavePracticeRecordsResult>;
   getPendingPracticeCount: () => Promise<number>;
   flushPendingPractice: () => Promise<FlushPendingPracticeResult>;
-  loadRecoverySnapshot: () => Promise<RecoverySnapshot | null>;
+  loadRecoverySnapshot: (libraryPath?: string) => Promise<RecoverySnapshot | null>;
   saveRecoverySnapshot: (snapshot: RecoverySnapshot) => Promise<void>;
-  clearRecoverySnapshot: () => Promise<void>;
+  clearRecoverySnapshot: (libraryPath?: string) => Promise<void>;
   simulatePowerSuspend?: (suspendMs?: number) => Promise<void>;
+  simulatePowerResume?: () => Promise<void>;
 }

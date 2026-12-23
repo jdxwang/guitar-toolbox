@@ -31,6 +31,7 @@ let practiceStore: LocalPracticeStore | null = null;
 let libraryStore: LibraryStore | null = null;
 let isCleaningUp = false;
 const approvedLibraryPaths = new Set<string>();
+const approvedCreatePaths = new Set<string>();
 const lockedLibraryPaths = new Set<string>();
 const RENDERER_DIST_DIR = path.resolve(__dirname, '../renderer');
 
@@ -158,6 +159,9 @@ async function getLibraryStore(): Promise<LibraryStore> {
   if (!libraryStore) {
     const config = await getConfigStore().load();
     libraryStore = new LibraryStore(config.deviceId);
+    libraryStore.setStateChangeListener((state) => {
+      mainWindow?.webContents.send('library:stateChanged', state);
+    });
   }
   return libraryStore;
 }
@@ -307,12 +311,12 @@ function registerIpcHandlers(): void {
     const win = mainWindow ?? undefined;
     const result = win
       ? await dialog.showOpenDialog(win, {
-          title: 'Choose or Create Guitar Library Folder',
-          properties: ['openDirectory', 'createDirectory'],
+          title: 'Open Existing Guitar Library Folder',
+          properties: ['openDirectory'],
         })
       : await dialog.showOpenDialog({
-          title: 'Choose or Create Guitar Library Folder',
-          properties: ['openDirectory', 'createDirectory'],
+          title: 'Open Existing Guitar Library Folder',
+          properties: ['openDirectory'],
         });
     if (result.canceled || result.filePaths.length === 0) {
       return null;
@@ -320,6 +324,28 @@ function registerIpcHandlers(): void {
     const chosen = result.filePaths[0] ?? null;
     if (chosen) {
       approveLibraryPath(chosen);
+    }
+    return chosen;
+  });
+
+  ipcMain.handle('library:chooseCreateFolder', async () => {
+    const win = mainWindow ?? undefined;
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: 'Choose Folder for New Guitar Library',
+          properties: ['openDirectory', 'createDirectory'],
+        })
+      : await dialog.showOpenDialog({
+          title: 'Choose Folder for New Guitar Library',
+          properties: ['openDirectory', 'createDirectory'],
+        });
+    if (result.canceled || result.filePaths.length === 0) {
+      return null;
+    }
+    const chosen = result.filePaths[0] ?? null;
+    if (chosen) {
+      const resolved = approveLibraryPath(chosen);
+      approvedCreatePaths.add(resolved);
     }
     return chosen;
   });
@@ -355,12 +381,44 @@ function registerIpcHandlers(): void {
     return false;
   });
 
+  ipcMain.handle('library:confirmCreate', async (_event, rawPath: unknown) => {
+    const trimmed = z.string().trim().min(1).parse(rawPath);
+    const resolved = path.resolve(trimmed);
+    if (isTestIpcEnabled()) {
+      approveLibraryPath(resolved);
+      approvedCreatePaths.add(resolved);
+      return true;
+    }
+    const win = mainWindow ?? undefined;
+    const dialogOptions = {
+      type: 'question' as const,
+      title: 'Create New Library',
+      message: 'Create a new guitar-toolbox library in this folder?',
+      detail: resolved,
+      buttons: ['Cancel', 'Create Library'],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    const response = win
+      ? await dialog.showMessageBox(win, dialogOptions)
+      : await dialog.showMessageBox(dialogOptions);
+    if (response.response === 1) {
+      approveLibraryPath(resolved);
+      approvedCreatePaths.add(resolved);
+      return true;
+    }
+    return false;
+  });
+
   ipcMain.handle(
     'library:open',
     async (_event, rawPath: unknown, rawOptions?: unknown) => {
       const libraryPath = z.string().trim().min(1).parse(rawPath);
       const options = z
-        .object({ force: z.boolean().optional() })
+        .object({
+          force: z.boolean().optional(),
+          createIfMissing: z.boolean().optional(),
+        })
         .optional()
         .parse(rawOptions);
       await ensureSavedLibraryApproved();
@@ -372,6 +430,13 @@ function registerIpcHandlers(): void {
             'This folder has not been approved. Choose or confirm the library folder before opening it.',
         };
       }
+      const createIfMissing = Boolean(options?.createIfMissing);
+      if (createIfMissing && !approvedCreatePaths.has(resolved)) {
+        return {
+          status: 'error' as const,
+          message: 'Creating a library at this folder has not been confirmed.',
+        };
+      }
       if (options?.force && !lockedLibraryPaths.has(resolved)) {
         return {
           status: 'error' as const,
@@ -380,7 +445,8 @@ function registerIpcHandlers(): void {
       }
       const store = await getLibraryStore();
       const allowForce = Boolean(options?.force && lockedLibraryPaths.has(resolved));
-      const result = await store.open(resolved, { force: allowForce });
+      const result = await store.open(resolved, { force: allowForce, createIfMissing });
+      approvedCreatePaths.delete(resolved);
       if (result.status === 'locked') {
         lockedLibraryPaths.add(resolved);
       } else {
@@ -405,6 +471,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle('library:close', async () => {
     const store = await getLibraryStore();
     await store.close();
+  });
+
+  ipcMain.handle('settings:retryLoad', async () => {
+    const store = await getLibraryStore();
+    return store.retryLoadSettings();
+  });
+
+  ipcMain.handle('settings:reset', async () => {
+    const store = await getLibraryStore();
+    return store.resetSettings();
   });
 
   ipcMain.handle('library:pickAndImportPdf', async () => {
@@ -642,8 +718,11 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('practice:loadRecovery', async () => {
-    return getPracticeStore().loadRecovery();
+  ipcMain.handle('practice:loadRecovery', async (_event, rawLibraryPath?: unknown) => {
+    const requestedPath = z.string().min(1).optional().parse(rawLibraryPath);
+    const store = await getLibraryStore();
+    const targetPath = requestedPath ?? store.getState()?.libraryPath;
+    return getPracticeStore().loadRecovery(targetPath);
   });
 
   ipcMain.handle('practice:saveRecovery', async (_event, rawSnapshot: unknown) => {
@@ -651,8 +730,11 @@ function registerIpcHandlers(): void {
     await getPracticeStore().saveRecovery(snapshot);
   });
 
-  ipcMain.handle('practice:clearRecovery', async () => {
-    await getPracticeStore().clearRecovery();
+  ipcMain.handle('practice:clearRecovery', async (_event, rawLibraryPath?: unknown) => {
+    const requestedPath = z.string().min(1).optional().parse(rawLibraryPath);
+    const store = await getLibraryStore();
+    const targetPath = requestedPath ?? store.getState()?.libraryPath;
+    await getPracticeStore().clearRecovery(targetPath);
   });
 
   if (isTestIpcEnabled()) {
@@ -662,6 +744,9 @@ function registerIpcHandlers(): void {
           ? rawSuspendMs
           : Date.now();
       mainWindow?.webContents.send('power:suspend', suspendMs);
+    });
+    ipcMain.handle('test:simulatePowerResume', async () => {
+      await libraryStore?.refreshLockOnce().catch(() => {});
     });
   }
 }
@@ -686,6 +771,10 @@ app.whenReady().then(async () => {
 
   powerMonitor.on('suspend', () => {
     mainWindow?.webContents.send('power:suspend', Date.now());
+  });
+
+  powerMonitor.on('resume', () => {
+    void libraryStore?.refreshLockOnce().catch(() => {});
   });
 
   app.on('activate', () => {
