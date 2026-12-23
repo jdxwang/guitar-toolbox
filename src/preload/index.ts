@@ -11,8 +11,12 @@ const api: GuitarToolboxApi = {
   reloadLibrary: () => ipcRenderer.invoke('library:reload'),
   closeLibrary: () => ipcRenderer.invoke('library:close'),
   pickAndImportPdf: () => ipcRenderer.invoke('library:pickAndImportPdf'),
-  importPdfFromPath: (sourceFilePath: string) =>
-    ipcRenderer.invoke('library:importPdfFromPath', sourceFilePath),
+  ...(process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1'
+    ? {
+        importPdfFromPath: (sourceFilePath: string) =>
+          ipcRenderer.invoke('library:importPdfFromPath', sourceFilePath),
+      }
+    : {}),
   readDocumentPdfBytes: (documentId: string) =>
     ipcRenderer.invoke('library:readDocumentPdfBytes', documentId),
   getDocumentPdfInfo: (documentId: string) =>

@@ -16,6 +16,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build && playwright test",
+    "check:safety": "node scripts/check-repo-safety.mjs",
+    "audit:deps": "node scripts/check-deps-audit.mjs",
+    "check:security": "npm run check:safety && npm run audit:deps",
     "package:mac": "npm run build && electron-builder --mac --arm64",
     "package:win": "npm run build && electron-builder --win --x64",
     "package:all": "npm run build && electron-builder --mac --arm64 --win --x64"
@@ -44,6 +47,14 @@
     "typescript-eslint": "^8.77.0",
     "vite": "^8.4.5",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "tar": "^8.1.12"
+    },
+    "node-gyp": {
+      "tar": "^8.1.12"
+    }
   },
   "allowScripts": {
     "electron@45.8.2": true,

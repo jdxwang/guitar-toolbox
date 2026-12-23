@@ -95,6 +95,8 @@ export async function openLibraryPdf(documentId: string): Promise<OpenedPdfHandl
     rangeChunkSize: 65536,
     disableAutoFetch: true,
     disableStream: true,
+    enableXfa: false,
+    useWorkerFetch: false,
   });
 
   try {

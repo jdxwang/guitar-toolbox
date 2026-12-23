@@ -71,7 +71,11 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
   const launchApp = () =>
     electron.launch({
       args: [path.resolve('.')],
-      env: { ...process.env, GUITAR_TOOLBOX_USER_DATA: userData },
+      env: {
+        ...process.env,
+        GUITAR_TOOLBOX_USER_DATA: userData,
+        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+      },
     });
 
   let app = await launchApp();
@@ -87,6 +91,9 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
     // Import Songbook20 and Mixed5, create songs
     const setupIds = await page.evaluate(
       async ({ sbPath, mxPath }) => {
+        if (!window.guitarToolbox.importPdfFromPath) {
+          throw new Error('Test IPC importPdfFromPath not enabled');
+        }
         const sb = await window.guitarToolbox.importPdfFromPath(sbPath);
         const mx = await window.guitarToolbox.importPdfFromPath(mxPath);
         if (sb.status !== 'imported' || mx.status !== 'imported') {

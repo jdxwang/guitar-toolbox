@@ -29,6 +29,7 @@ export type OpenLibraryResult =
   | { status: 'opened'; state: LibraryState }
   | { status: 'locked'; libraryPath: string; lock: LibraryLock }
   | { status: 'newer_schema'; libraryPath: string; foundVersion: number }
+  | { status: 'inside_git_repo'; libraryPath: string; gitRoot: string }
   | { status: 'error'; message: string };
 
 export type ImportPdfResult =
@@ -71,7 +72,7 @@ export interface GuitarToolboxApi {
   reloadLibrary: () => Promise<OpenLibraryResult>;
   closeLibrary: () => Promise<void>;
   pickAndImportPdf: () => Promise<ImportPdfResult>;
-  importPdfFromPath: (sourceFilePath: string) => Promise<ImportPdfResult>;
+  importPdfFromPath?: (sourceFilePath: string) => Promise<ImportPdfResult>;
   readDocumentPdfBytes: (documentId: string) => Promise<Uint8Array>;
   getDocumentPdfInfo: (documentId: string) => Promise<{ fileSize: number }>;
   readDocumentPdfRange: (documentId: string, start: number, end: number) => Promise<Uint8Array>;

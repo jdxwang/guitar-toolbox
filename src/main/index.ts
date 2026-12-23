@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, session } from 'electron';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { CreateSongInputSchema, UpdateSongInputSchema } from '../core/ipc';
 import { SongViewStateSchema } from '../core/schemas';
@@ -15,6 +16,77 @@ let mainWindow: BrowserWindow | null = null;
 let configStore: LocalConfigStore | null = null;
 let libraryStore: LibraryStore | null = null;
 let isCleaningUp = false;
+
+function isTestIpcEnabled(): boolean {
+  return !app.isPackaged && process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1';
+}
+
+function getAllowedDevOrigin(): string | null {
+  if (app.isPackaged) return null;
+  const raw = process.env.VITE_DEV_SERVER_URL;
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function getEntryIndexUrl(): string {
+  return pathToFileURL(path.join(__dirname, '../renderer/index.html')).href;
+}
+
+function isAllowedNavigationUrl(targetUrl: string): boolean {
+  const devOrigin = getAllowedDevOrigin();
+  if (devOrigin) {
+    try {
+      const parsed = new URL(targetUrl);
+      if (parsed.origin === devOrigin) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  const entryUrl = getEntryIndexUrl();
+  return targetUrl === entryUrl || targetUrl.startsWith(`${entryUrl}#`) || targetUrl.startsWith(`${entryUrl}?`);
+}
+
+function isAllowedRequestUrl(url: string): boolean {
+  if (url.startsWith('file://') || url.startsWith('data:') || url.startsWith('blob:')) {
+    return true;
+  }
+  if (!app.isPackaged) {
+    if (url.startsWith('devtools://')) {
+      return true;
+    }
+    const devOrigin = getAllowedDevOrigin();
+    if (devOrigin) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.origin === devOrigin) {
+          return true;
+        }
+        if (
+          (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
+          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+        ) {
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
 
 function getConfigStore(): LocalConfigStore {
   if (!configStore) {
@@ -51,6 +123,7 @@ async function createWindow(): Promise<void> {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      webviewTag: false,
     },
   });
 
@@ -93,20 +166,20 @@ async function createWindow(): Promise<void> {
     mainWindow?.webContents.send('window:fullScreenChanged', false);
   });
 
-  // Disallow remote navigation and popups
+  // Disallow remote navigation, webviews, and popups
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    const allowedDev = process.env.VITE_DEV_SERVER_URL;
-    if (allowedDev && targetUrl.startsWith(allowedDev)) {
-      return;
-    }
-    if (targetUrl.startsWith('file://')) {
+    if (isAllowedNavigationUrl(targetUrl)) {
       return;
     }
     event.preventDefault();
   });
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  const devOrigin = getAllowedDevOrigin();
+  const devServerUrl = devOrigin ? process.env.VITE_DEV_SERVER_URL : undefined;
   if (devServerUrl) {
     await mainWindow.loadURL(devServerUrl);
   } else {
@@ -207,11 +280,13 @@ function registerIpcHandlers(): void {
     return store.importPdf(filePath);
   });
 
-  ipcMain.handle('library:importPdfFromPath', async (_event, rawFilePath: unknown) => {
-    const filePath = z.string().min(1).parse(rawFilePath);
-    const store = await getLibraryStore();
-    return store.importPdf(filePath);
-  });
+  if (isTestIpcEnabled()) {
+    ipcMain.handle('library:importPdfFromPath', async (_event, rawFilePath: unknown) => {
+      const filePath = z.string().min(1).parse(rawFilePath);
+      const store = await getLibraryStore();
+      return store.importPdf(filePath);
+    });
+  }
 
   ipcMain.handle('library:readDocumentPdfBytes', async (_event, rawDocId: unknown) => {
     const docId = z.string().min(1).parse(rawDocId);
@@ -292,21 +367,15 @@ function registerIpcHandlers(): void {
 }
 
 app.whenReady().then(async () => {
+  // Deny all unneeded browser permission requests (camera, mic, geolocation, notifications, etc.)
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
+  session.defaultSession.setPermissionCheckHandler(() => false);
+
   // Block any remote network requests from the renderer
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    const url = details.url;
-    const allowedDev = process.env.VITE_DEV_SERVER_URL;
-    if (
-      url.startsWith('file://') ||
-      url.startsWith('data:') ||
-      url.startsWith('blob:') ||
-      url.startsWith('devtools://') ||
-      (allowedDev && url.startsWith(allowedDev))
-    ) {
-      callback({ cancel: false });
-      return;
-    }
-    callback({ cancel: true });
+    callback({ cancel: !isAllowedRequestUrl(details.url) });
   });
 
   registerIpcHandlers();

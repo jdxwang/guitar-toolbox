@@ -87,6 +87,12 @@ export const App: React.FC = () => {
       });
       return;
     }
+    if (result.status === 'inside_git_repo') {
+      setOpenError(
+        'The chosen library folder is inside a Git repository. Choose a folder outside any Git repository so private PDFs and practice data are never committed.'
+      );
+      return;
+    }
     setOpenError(result.message);
   }, []);
 

@@ -68,6 +68,16 @@ export class LibraryStore {
     const resolvedPath = path.resolve(libraryPath);
     const now = options?.now ?? new Date();
 
+    // Refuse libraries inside a Git repository so private PDFs and practice data cannot be committed
+    const gitRoot = await findContainingGitRepo(resolvedPath);
+    if (gitRoot) {
+      return {
+        status: 'inside_git_repo',
+        libraryPath: resolvedPath,
+        gitRoot,
+      };
+    }
+
     // Release any previously opened library cleanly first
     if (this.state && this.state.libraryPath !== resolvedPath) {
       await this.close();
@@ -326,11 +336,11 @@ export class LibraryStore {
     // Check for duplicate by SHA-256
     for (const existing of state.documents) {
       if (existing.sha256 === sha256) {
-        const existingFullPath = this.resolveLibrarySubpath(
-          state.libraryPath,
-          existing.storedRelativePath
-        );
         try {
+          const existingFullPath = await this.resolveLibrarySubpath(
+            state.libraryPath,
+            existing.storedRelativePath
+          );
           await fs.access(existingFullPath);
           return {
             status: 'duplicate',
@@ -338,7 +348,7 @@ export class LibraryStore {
             sourceFilePath,
           };
         } catch {
-          // Stored PDF is missing on disk; allow re-importing
+          // Stored PDF is missing on disk or invalid; allow re-importing
         }
       }
     }
@@ -487,7 +497,7 @@ export class LibraryStore {
   }
 
   async readDocumentPdfBytes(documentId: string): Promise<Uint8Array> {
-    const fullPath = this.resolveDocumentPdfPath(documentId);
+    const fullPath = await this.resolveDocumentPdfPath(documentId);
     try {
       const buffer = await fs.readFile(fullPath);
       return new Uint8Array(buffer);
@@ -501,7 +511,7 @@ export class LibraryStore {
   }
 
   async getDocumentPdfInfo(documentId: string): Promise<{ fileSize: number }> {
-    const fullPath = this.resolveDocumentPdfPath(documentId);
+    const fullPath = await this.resolveDocumentPdfPath(documentId);
     try {
       const stat = await fs.stat(fullPath);
       return { fileSize: stat.size };
@@ -519,7 +529,7 @@ export class LibraryStore {
     start: number,
     end: number
   ): Promise<Uint8Array> {
-    const fullPath = this.resolveDocumentPdfPath(documentId);
+    const fullPath = await this.resolveDocumentPdfPath(documentId);
     const safeStart = Math.max(0, Math.floor(start));
     const safeEnd = Math.max(safeStart, Math.floor(end));
     const length = safeEnd - safeStart;
@@ -551,7 +561,7 @@ export class LibraryStore {
     return new Uint8Array(0);
   }
 
-  private resolveDocumentPdfPath(documentId: string): string {
+  private async resolveDocumentPdfPath(documentId: string): Promise<string> {
     if (!this.state) {
       throw new Error('No library is currently open.');
     }
@@ -591,13 +601,92 @@ export class LibraryStore {
     }
   }
 
-  private resolveLibrarySubpath(libraryPath: string, relativePosixPath: string): string {
-    const normalized = path.resolve(libraryPath, ...relativePosixPath.split('/'));
-    const rootWithSep = libraryPath.endsWith(path.sep) ? libraryPath : `${libraryPath}${path.sep}`;
-    if (!normalized.startsWith(rootWithSep)) {
+  private async resolveLibrarySubpath(
+    libraryPath: string,
+    relativePosixPath: string
+  ): Promise<string> {
+    if (
+      !relativePosixPath ||
+      relativePosixPath.includes('\0') ||
+      relativePosixPath.includes('\\') ||
+      relativePosixPath.startsWith('/') ||
+      /^[a-zA-Z]:/.test(relativePosixPath)
+    ) {
       throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
     }
-    return normalized;
+
+    const segments = relativePosixPath.split('/');
+    if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+      throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
+    }
+
+    const resolvedRoot = path.resolve(libraryPath);
+    const normalized = path.resolve(resolvedRoot, ...segments);
+    const rel = path.relative(resolvedRoot, normalized);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
+    }
+
+    // Also resolve symlinks to ensure no link inside the library escapes the root
+    const realRoot = await fs.realpath(resolvedRoot);
+    try {
+      const realTarget = await fs.realpath(normalized);
+      const realRel = path.relative(realRoot, realTarget);
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        throw new Error(`Invalid symlink path outside library: ${relativePosixPath}`);
+      }
+      return realTarget;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        // Distinguish a dangling symlink escaping the library from a genuinely missing file
+        try {
+          const lstat = await fs.lstat(normalized);
+          if (lstat.isSymbolicLink()) {
+            throw new Error(`Invalid symlink path outside library: ${relativePosixPath}`, {
+              cause: err,
+            });
+          }
+        } catch (lstatErr) {
+          if (lstatErr instanceof Error && lstatErr.message.startsWith('Invalid symlink')) {
+            throw lstatErr;
+          }
+        }
+        // Check that parent directory (if it exists) is also inside realRoot
+        try {
+          const realParent = await fs.realpath(path.dirname(normalized));
+          const parentRel = path.relative(realRoot, realParent);
+          if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
+            throw new Error(`Invalid symlink path outside library: ${relativePosixPath}`, {
+              cause: err,
+            });
+          }
+        } catch (parentErr) {
+          if (parentErr instanceof Error && parentErr.message.startsWith('Invalid symlink')) {
+            throw parentErr;
+          }
+        }
+        return normalized;
+      }
+      throw err;
+    }
+  }
+}
+
+export async function findContainingGitRepo(targetPath: string): Promise<string | null> {
+  let current = path.resolve(targetPath);
+  for (;;) {
+    try {
+      await fs.lstat(path.join(current, '.git'));
+      return current;
+    } catch {
+      // No .git entry here; keep walking up
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    current = parent;
   }
 }
 

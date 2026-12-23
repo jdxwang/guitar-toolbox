@@ -27,6 +27,7 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     env: {
       ...process.env,
       GUITAR_TOOLBOX_USER_DATA: userDataA,
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
     },
   });
 
@@ -42,6 +43,9 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
 
     // Import PDF via preload IPC (bypasses native OS file dialog in automated test)
     const importRes = await pageA.evaluate(async (p) => {
+      if (!window.guitarToolbox.importPdfFromPath) {
+        throw new Error('Test IPC importPdfFromPath not enabled');
+      }
       return window.guitarToolbox.importPdfFromPath(p);
     }, pdfPath);
     expect(importRes.status).toBe('imported');
