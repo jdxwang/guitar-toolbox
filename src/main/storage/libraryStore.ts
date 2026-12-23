@@ -1,0 +1,647 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { CURRENT_SCHEMA_VERSION, LOCK_REFRESH_INTERVAL_MS } from '../../core/constants';
+import {
+  resolveUniqueFilename,
+  sanitizePdfFilename,
+  toPosixRelativePath,
+} from '../../core/filename';
+import {
+  CreateSongInputSchema,
+  UpdateSongInputSchema,
+  type CreateSongInput,
+  type DamagedFileReport,
+  type ImportPdfResult,
+  type LibraryState,
+  type OpenLibraryResult,
+  type UpdateSongInput,
+} from '../../core/ipc';
+import {
+  detectNewerSchemaVersion,
+  DocumentRecordSchema,
+  LibraryMetaSchema,
+  PracticeRecordSchema,
+  SettingsSchema,
+  SongRecordSchema,
+  type DocumentRecord,
+  type LibraryLock,
+  type LibraryMeta,
+  type LibrarySettings,
+  type PracticeRecord,
+  type SongRecord,
+} from '../../core/schemas';
+import { copyFileAtomic, writeJsonAtomic } from './atomicWrite';
+import {
+  acquireLibraryLock,
+  inspectLibraryLock,
+  refreshLibraryLock,
+  releaseLibraryLock,
+} from './libraryLock';
+import { computeFileSha256, getPdfPageCount } from './pdfMeta';
+
+const SUBDIRS = ['pdfs', 'documents', 'songs', 'sessions', 'backups'] as const;
+
+export interface OpenOptions {
+  force?: boolean;
+  now?: Date;
+  disableAutoRefresh?: boolean;
+  hostInfo?: { hostname?: string; platform?: string };
+}
+
+export class LibraryStore {
+  private readonly deviceId: string;
+  private state: LibraryState | null = null;
+  private activeLock: LibraryLock | null = null;
+  private refreshTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(deviceId: string) {
+    this.deviceId = deviceId;
+  }
+
+  getState(): LibraryState | null {
+    return this.state;
+  }
+
+  async open(libraryPath: string, options?: OpenOptions): Promise<OpenLibraryResult> {
+    const resolvedPath = path.resolve(libraryPath);
+    const now = options?.now ?? new Date();
+
+    // Release any previously opened library cleanly first
+    if (this.state && this.state.libraryPath !== resolvedPath) {
+      await this.close();
+    } else if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+
+    try {
+      await fs.mkdir(resolvedPath, { recursive: true });
+    } catch (err) {
+      return {
+        status: 'error',
+        message: `Could not access library folder: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    const metaPath = path.join(resolvedPath, 'library.json');
+    let meta: LibraryMeta | null = null;
+    let isNewLibrary = false;
+
+    try {
+      const rawText = await fs.readFile(metaPath, 'utf8');
+      const rawJson: unknown = JSON.parse(rawText);
+      const newer = detectNewerSchemaVersion(rawJson);
+      if (newer !== null) {
+        return { status: 'newer_schema', libraryPath: resolvedPath, foundVersion: newer };
+      }
+      const parsed = LibraryMetaSchema.safeParse(rawJson);
+      if (!parsed.success) {
+        return {
+          status: 'error',
+          message: 'library.json is damaged or has an invalid format.',
+        };
+      }
+      meta = parsed.data;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        isNewLibrary = true;
+      } else {
+        return {
+          status: 'error',
+          message: `Could not read library.json: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
+    // Check lock before modifying anything
+    const lockCheck = await inspectLibraryLock(resolvedPath, this.deviceId, now);
+    if (lockCheck.status === 'newer_schema') {
+      return {
+        status: 'newer_schema',
+        libraryPath: resolvedPath,
+        foundVersion: lockCheck.foundVersion,
+      };
+    }
+    if (lockCheck.status === 'locked_by_other' && !options?.force) {
+      return {
+        status: 'locked',
+        libraryPath: resolvedPath,
+        lock: lockCheck.lock,
+      };
+    }
+
+    // Ensure subdirectories exist
+    for (const subdir of SUBDIRS) {
+      await fs.mkdir(path.join(resolvedPath, subdir), { recursive: true });
+    }
+
+    // Create library.json if new
+    if (isNewLibrary || !meta) {
+      meta = {
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        libraryId: crypto.randomUUID(),
+        createdAt: now.toISOString(),
+      };
+      await writeJsonAtomic(metaPath, meta);
+    }
+
+    // Acquire lock
+    const lock = await acquireLibraryLock(resolvedPath, this.deviceId, now, options?.hostInfo);
+    this.activeLock = lock;
+
+    if (!options?.disableAutoRefresh) {
+      this.refreshTimer = setInterval(() => {
+        if (!this.state || !this.activeLock) return;
+        refreshLibraryLock(this.state.libraryPath, this.activeLock)
+          .then((updated) => {
+            this.activeLock = updated;
+          })
+          .catch(() => {
+            // Transient network errors will be retried on the next interval
+          });
+      }, LOCK_REFRESH_INTERVAL_MS);
+      this.refreshTimer.unref();
+    }
+
+    const damagedFiles: DamagedFileReport[] = [];
+    let newerVersionFound: number | null = null;
+
+    // Load settings.json
+    const settingsPath = path.join(resolvedPath, 'settings.json');
+    let settings: LibrarySettings = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      customTunings: [],
+      metronomePresets: [],
+      updatedAt: now.toISOString(),
+    };
+    try {
+      const rawText = await fs.readFile(settingsPath, 'utf8');
+      const rawJson: unknown = JSON.parse(rawText);
+      const newer = detectNewerSchemaVersion(rawJson);
+      if (newer !== null) {
+        newerVersionFound = Math.max(newerVersionFound ?? 0, newer);
+      } else {
+        const parsed = SettingsSchema.safeParse(rawJson);
+        if (parsed.success) {
+          settings = parsed.data;
+        } else {
+          damagedFiles.push({
+            relativePath: 'settings.json',
+            reason: 'Invalid settings format',
+          });
+        }
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        await writeJsonAtomic(settingsPath, settings);
+      } else {
+        damagedFiles.push({
+          relativePath: 'settings.json',
+          reason: err instanceof Error ? err.message : 'Unreadable JSON',
+        });
+      }
+    }
+
+    // Load documents/*.json
+    const documentsResult = await loadJsonDirectory(
+      resolvedPath,
+      'documents',
+      DocumentRecordSchema
+    );
+    damagedFiles.push(...documentsResult.damaged);
+    if (documentsResult.newerVersion !== null) {
+      newerVersionFound = Math.max(newerVersionFound ?? 0, documentsResult.newerVersion);
+    }
+
+    // Load songs/*.json
+    const songsResult = await loadJsonDirectory(resolvedPath, 'songs', SongRecordSchema);
+    damagedFiles.push(...songsResult.damaged);
+    if (songsResult.newerVersion !== null) {
+      newerVersionFound = Math.max(newerVersionFound ?? 0, songsResult.newerVersion);
+    }
+
+    // Scan sessions for songs with practice history
+    const historyResult = await scanSongIdsWithHistory(resolvedPath);
+    damagedFiles.push(...historyResult.damaged);
+    if (historyResult.newerVersion !== null) {
+      newerVersionFound = Math.max(newerVersionFound ?? 0, historyResult.newerVersion);
+    }
+
+    const readOnlyReason =
+      newerVersionFound !== null
+        ? `This library contains files from a newer schema version (v${newerVersionFound}). Update guitar-toolbox before making changes.`
+        : null;
+
+    this.state = {
+      libraryPath: resolvedPath,
+      meta,
+      settings,
+      documents: documentsResult.records,
+      songs: songsResult.records,
+      damagedFiles,
+      readOnlyReason,
+      songIdsWithHistory: Array.from(historyResult.songIds),
+    };
+
+    return { status: 'opened', state: this.state };
+  }
+
+  async reload(): Promise<OpenLibraryResult> {
+    if (!this.state) {
+      return { status: 'error', message: 'No library is currently open.' };
+    }
+    return this.open(this.state.libraryPath, { force: true });
+  }
+
+  async close(): Promise<void> {
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    if (this.state) {
+      await releaseLibraryLock(this.state.libraryPath, this.deviceId);
+    }
+    this.activeLock = null;
+    this.state = null;
+  }
+
+  private requireWritableState(): LibraryState {
+    if (!this.state) {
+      throw new Error('No library is currently open.');
+    }
+    if (this.state.readOnlyReason) {
+      throw new Error(this.state.readOnlyReason);
+    }
+    return this.state;
+  }
+
+  async importPdf(sourceFilePath: string): Promise<ImportPdfResult> {
+    const state = this.requireWritableState();
+
+    let sha256: string;
+    try {
+      sha256 = await computeFileSha256(sourceFilePath);
+    } catch (err) {
+      return {
+        status: 'error',
+        message: `Could not read PDF file: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+
+    // Check for duplicate by SHA-256
+    for (const existing of state.documents) {
+      if (existing.sha256 === sha256) {
+        const existingFullPath = this.resolveLibrarySubpath(
+          state.libraryPath,
+          existing.storedRelativePath
+        );
+        try {
+          await fs.access(existingFullPath);
+          return {
+            status: 'duplicate',
+            existingDocument: existing,
+            sourceFilePath,
+          };
+        } catch {
+          // Stored PDF is missing on disk; allow re-importing
+        }
+      }
+    }
+
+    let pageCount: number;
+    try {
+      pageCount = await getPdfPageCount(sourceFilePath);
+    } catch (err) {
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+
+    const pdfsDir = path.join(state.libraryPath, 'pdfs');
+    await fs.mkdir(pdfsDir, { recursive: true });
+    const existingFiles = await fs.readdir(pdfsDir);
+
+    const originalFileName = path.basename(sourceFilePath).normalize('NFC');
+    const sanitized = sanitizePdfFilename(originalFileName);
+    const uniqueName = resolveUniqueFilename(sanitized, existingFiles);
+    const destPath = path.join(pdfsDir, uniqueName);
+
+    await copyFileAtomic(sourceFilePath, destPath);
+
+    const docRecord: DocumentRecord = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      id: crypto.randomUUID(),
+      originalFileName,
+      storedRelativePath: toPosixRelativePath('pdfs', uniqueName),
+      sha256,
+      pageCount,
+      importedAt: new Date().toISOString(),
+    };
+
+    const docJsonPath = path.join(state.libraryPath, 'documents', `${docRecord.id}.json`);
+    await writeJsonAtomic(docJsonPath, docRecord);
+
+    state.documents = [...state.documents, docRecord];
+    return { status: 'imported', document: docRecord };
+  }
+
+  async createSong(rawInput: CreateSongInput): Promise<SongRecord> {
+    const state = this.requireWritableState();
+    const input = CreateSongInputSchema.parse(rawInput);
+
+    this.validateSongAttachmentsAndSections(state, input.attachments, input.sections);
+
+    const song: SongRecord = SongRecordSchema.parse({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      id: crypto.randomUUID(),
+      title: input.title,
+      artist: input.artist,
+      attachments: input.attachments,
+      key: input.key ?? null,
+      tuningId: input.tuningId ?? null,
+      capo: input.capo,
+      targetBpm: input.targetBpm ?? null,
+      timeSignature: input.timeSignature ?? null,
+      sections: input.sections,
+      notes: input.notes,
+      archived: false,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const songPath = path.join(state.libraryPath, 'songs', `${song.id}.json`);
+    await writeJsonAtomic(songPath, song);
+
+    state.songs = [...state.songs, song];
+    return song;
+  }
+
+  async updateSong(rawInput: UpdateSongInput): Promise<SongRecord> {
+    const state = this.requireWritableState();
+    const input = UpdateSongInputSchema.parse(rawInput);
+
+    const existing = state.songs.find((s) => s.id === input.id);
+    if (!existing) {
+      throw new Error(`Song not found: ${input.id}`);
+    }
+
+    this.validateSongAttachmentsAndSections(state, input.attachments, input.sections);
+
+    const updated: SongRecord = SongRecordSchema.parse({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      id: existing.id,
+      title: input.title,
+      artist: input.artist,
+      attachments: input.attachments,
+      key: input.key ?? null,
+      tuningId: input.tuningId ?? null,
+      capo: input.capo,
+      targetBpm: input.targetBpm ?? null,
+      timeSignature: input.timeSignature ?? null,
+      sections: input.sections,
+      notes: input.notes,
+      archived: input.archived ?? existing.archived,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const songPath = path.join(state.libraryPath, 'songs', `${updated.id}.json`);
+    await writeJsonAtomic(songPath, updated);
+
+    state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
+    return updated;
+  }
+
+  async setSongArchived(songId: string, archived: boolean): Promise<SongRecord> {
+    const state = this.requireWritableState();
+    const existing = state.songs.find((s) => s.id === songId);
+    if (!existing) {
+      throw new Error(`Song not found: ${songId}`);
+    }
+
+    const updated: SongRecord = {
+      ...existing,
+      archived,
+      updatedAt: new Date().toISOString(),
+    };
+    const songPath = path.join(state.libraryPath, 'songs', `${updated.id}.json`);
+    await writeJsonAtomic(songPath, updated);
+
+    state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
+    return updated;
+  }
+
+  async deleteSong(songId: string): Promise<void> {
+    const state = this.requireWritableState();
+    const existing = state.songs.find((s) => s.id === songId);
+    if (!existing) {
+      throw new Error(`Song not found: ${songId}`);
+    }
+
+    // Re-check sessions on disk to make sure no practice records exist
+    const historyCheck = await scanSongIdsWithHistory(state.libraryPath);
+    state.songIdsWithHistory = Array.from(historyCheck.songIds);
+    if (historyCheck.songIds.has(songId)) {
+      throw new Error(
+        'This song has practice history and cannot be permanently deleted. Archive it instead.'
+      );
+    }
+
+    const songPath = path.join(state.libraryPath, 'songs', `${songId}.json`);
+    await fs.unlink(songPath);
+    state.songs = state.songs.filter((s) => s.id !== songId);
+  }
+
+  async readDocumentPdfBytes(documentId: string): Promise<Uint8Array> {
+    if (!this.state) {
+      throw new Error('No library is currently open.');
+    }
+    const doc = this.state.documents.find((d) => d.id === documentId);
+    if (!doc) {
+      throw new Error(`Document not found: ${documentId}`);
+    }
+    const fullPath = this.resolveLibrarySubpath(this.state.libraryPath, doc.storedRelativePath);
+    const buffer = await fs.readFile(fullPath);
+    return new Uint8Array(buffer);
+  }
+
+  private validateSongAttachmentsAndSections(
+    state: LibraryState,
+    attachments: CreateSongInput['attachments'],
+    sections: CreateSongInput['sections']
+  ): void {
+    const firstAtt = attachments[0];
+    if (!firstAtt) {
+      throw new Error('A song must have at least one PDF attachment.');
+    }
+    for (const att of attachments) {
+      const doc = state.documents.find((d) => d.id === att.documentId);
+      if (!doc) {
+        throw new Error(`Referenced PDF document not found: ${att.documentId}`);
+      }
+      if (att.startPage < 1 || att.endPage > doc.pageCount || att.endPage < att.startPage) {
+        throw new Error(
+          `Page range ${att.startPage}-${att.endPage} is outside document bounds (1-${doc.pageCount}).`
+        );
+      }
+    }
+    for (const sec of sections) {
+      if (sec.page != null && (sec.page < firstAtt.startPage || sec.page > firstAtt.endPage)) {
+        throw new Error(
+          `Section "${sec.name}" page ${sec.page} must be within the song's page range (${firstAtt.startPage}-${firstAtt.endPage}).`
+        );
+      }
+    }
+  }
+
+  private resolveLibrarySubpath(libraryPath: string, relativePosixPath: string): string {
+    const normalized = path.resolve(libraryPath, ...relativePosixPath.split('/'));
+    const rootWithSep = libraryPath.endsWith(path.sep) ? libraryPath : `${libraryPath}${path.sep}`;
+    if (!normalized.startsWith(rootWithSep)) {
+      throw new Error(`Invalid relative path outside library: ${relativePosixPath}`);
+    }
+    return normalized;
+  }
+}
+
+async function loadJsonDirectory<T>(
+  libraryPath: string,
+  subdir: string,
+  schema: { safeParse: (data: unknown) => { success: true; data: T } | { success: false } }
+): Promise<{
+  records: T[];
+  damaged: DamagedFileReport[];
+  newerVersion: number | null;
+}> {
+  const dirPath = path.join(libraryPath, subdir);
+  const records: T[] = [];
+  const damaged: DamagedFileReport[] = [];
+  let newerVersion: number | null = null;
+
+  let entries: string[];
+  try {
+    entries = await fs.readdir(dirPath);
+  } catch {
+    return { records, damaged, newerVersion };
+  }
+
+  const jsonFiles = entries.filter((name) => name.endsWith('.json') && !name.startsWith('.tmp-'));
+  for (const fileName of jsonFiles) {
+    const fullPath = path.join(dirPath, fileName);
+    const relPath = toPosixRelativePath(subdir, fileName);
+    try {
+      const rawText = await fs.readFile(fullPath, 'utf8');
+      const rawJson: unknown = JSON.parse(rawText);
+      const newer = detectNewerSchemaVersion(rawJson);
+      if (newer !== null) {
+        newerVersion = Math.max(newerVersion ?? 0, newer);
+        continue;
+      }
+      const parsed = schema.safeParse(rawJson);
+      if (parsed.success) {
+        records.push(parsed.data);
+      } else {
+        damaged.push({ relativePath: relPath, reason: 'Invalid record schema' });
+      }
+    } catch (err) {
+      damaged.push({
+        relativePath: relPath,
+        reason: err instanceof Error ? err.message : 'Unreadable JSON file',
+      });
+    }
+  }
+
+  return { records, damaged, newerVersion };
+}
+
+async function scanSongIdsWithHistory(libraryPath: string): Promise<{
+  songIds: Set<string>;
+  damaged: DamagedFileReport[];
+  newerVersion: number | null;
+}> {
+  const sessionsDir = path.join(libraryPath, 'sessions');
+  const latestById = new Map<string, PracticeRecord>();
+  const damaged: DamagedFileReport[] = [];
+  let newerVersion: number | null = null;
+
+  let deviceDirs: string[];
+  try {
+    deviceDirs = await fs.readdir(sessionsDir);
+  } catch {
+    return { songIds: new Set(), damaged, newerVersion };
+  }
+
+  for (const deviceDir of deviceDirs) {
+    const devicePath = path.join(sessionsDir, deviceDir);
+    let stat;
+    try {
+      stat = await fs.stat(devicePath);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory()) continue;
+
+    const files = await fs.readdir(devicePath);
+    for (const fileName of files.filter((f) => f.endsWith('.jsonl'))) {
+      const fullPath = path.join(devicePath, fileName);
+      const relPath = toPosixRelativePath('sessions', deviceDir, fileName);
+      let text: string;
+      try {
+        text = await fs.readFile(fullPath, 'utf8');
+      } catch (err) {
+        damaged.push({
+          relativePath: relPath,
+          reason: err instanceof Error ? err.message : 'Unreadable log file',
+        });
+        continue;
+      }
+
+      const lines = text.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        try {
+          const rawJson: unknown = JSON.parse(line);
+          const newer = detectNewerSchemaVersion(rawJson);
+          if (newer !== null) {
+            newerVersion = Math.max(newerVersion ?? 0, newer);
+            continue;
+          }
+          const parsed = PracticeRecordSchema.safeParse(rawJson);
+          if (!parsed.success) {
+            damaged.push({
+              relativePath: `${relPath}:${i + 1}`,
+              reason: 'Invalid practice record',
+            });
+            continue;
+          }
+          const record = parsed.data;
+          const prev = latestById.get(record.id);
+          if (
+            !prev ||
+            record.revision > prev.revision ||
+            (record.revision === prev.revision && record.updatedAt > prev.updatedAt)
+          ) {
+            latestById.set(record.id, record);
+          }
+        } catch {
+          damaged.push({
+            relativePath: `${relPath}:${i + 1}`,
+            reason: 'Corrupt JSONL line',
+          });
+        }
+      }
+    }
+  }
+
+  const songIds = new Set<string>();
+  for (const record of latestById.values()) {
+    if (!record.deleted && record.activity.type === 'song') {
+      songIds.add(record.activity.songId);
+    }
+  }
+
+  return { songIds, damaged, newerVersion };
+}
