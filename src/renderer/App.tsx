@@ -1776,6 +1776,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               className={`btn btn-sm ${timerStatus === 'running' ? 'btn-active' : ''}`}
+              aria-pressed={timerStatus === 'running'}
               disabled={!library || isReadOnly}
               onClick={handleToggleTimer}
               data-testid="timer-toggle"
@@ -1838,6 +1839,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             className={`btn btn-sm ${fretboardOpen ? 'btn-active' : ''}`}
+            aria-pressed={fretboardOpen}
             onClick={() => setFretboardOpen((v) => !v)}
             data-testid="fretboard-toggle"
             title="Show or hide fretboard (F)"

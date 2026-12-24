@@ -283,6 +283,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             <button
               type="button"
               className={`btn btn-sm ${pitchView === 'written' ? 'btn-active' : ''}`}
+              aria-pressed={pitchView === 'written'}
               data-testid="fretboard-view-written"
               onClick={() => setPitchView('written')}
             >
@@ -291,6 +292,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             <button
               type="button"
               className={`btn btn-sm ${pitchView === 'actual' ? 'btn-active' : ''}`}
+              aria-pressed={pitchView === 'actual'}
               data-testid="fretboard-view-actual"
               onClick={() => setPitchView('actual')}
             >
@@ -302,6 +304,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             <button
               type="button"
               className={`btn btn-sm ${labelMode === 'note' ? 'btn-active' : ''}`}
+              aria-pressed={labelMode === 'note'}
               data-testid="fretboard-label-note"
               onClick={() => setLabelMode('note')}
             >
@@ -310,6 +313,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             <button
               type="button"
               className={`btn btn-sm ${labelMode === 'interval' ? 'btn-active' : ''}`}
+              aria-pressed={labelMode === 'interval'}
               data-testid="fretboard-label-interval"
               onClick={() => setLabelMode('interval')}
             >

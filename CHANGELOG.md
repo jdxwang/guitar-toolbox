@@ -21,6 +21,7 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 ### Fixed
 
 - Deleting a song during practice could leave a practice record for "Unknown song". You now need to stop the timer and save or discard the session first.
+- Active toggle buttons and tabs (fretboard view/label toggles, History/Progress tabs, and bottom bar Fretboard, Timer and metronome settings buttons) now visibly highlight when selected in both themes, with `aria-pressed` set on toggle buttons.
 
 ## [0.1.0] - 2026-12-23
 
