@@ -62,14 +62,8 @@ import { PracticeHistoryModal } from './components/PracticeHistoryModal';
 import { PracticeSaveModal } from './components/PracticeSaveModal';
 import { SidebarResizer } from './components/SidebarResizer';
 import { SongEditorModal } from './components/SongEditorModal';
+import { isTextEntryTarget } from './lib/keyboard';
 import { MetronomeAudioEngine, type VisualBeatState } from './lib/metronomeAudio';
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return target.isContentEditable;
-}
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -805,25 +799,25 @@ export const App: React.FC = () => {
     );
   }, []);
 
+  const isReadOnly = Boolean(library?.readOnlyReason);
+  const hasModalOpen = Boolean(
+    editorState ||
+      lockPrompt ||
+      newerSchemaPrompt ||
+      duplicateDocPrompt ||
+      deleteConfirmSong ||
+      switchLibraryPrompt ||
+      savePanelDrafts ||
+      recoveryPrompt ||
+      historyOpen
+  );
+
   // Keyboard shortcuts: L library, F fretboard, T timer, Space metronome, Up/Down BPM (±1 / Shift ±5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
-      if (document.querySelector(':popover-open')) return;
+      if (isTextEntryTarget(e.target)) return;
+      if (hasModalOpen || document.querySelector('dialog[open], :popover-open')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (
-        editorState ||
-        lockPrompt ||
-        newerSchemaPrompt ||
-        duplicateDocPrompt ||
-        deleteConfirmSong ||
-        switchLibraryPrompt ||
-        savePanelDrafts ||
-        recoveryPrompt ||
-        historyOpen
-      ) {
-        return;
-      }
       if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
         setSidebarOpen((open) => !open);
@@ -858,22 +852,9 @@ export const App: React.FC = () => {
         });
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    editorState,
-    lockPrompt,
-    newerSchemaPrompt,
-    duplicateDocPrompt,
-    deleteConfirmSong,
-    switchLibraryPrompt,
-    savePanelDrafts,
-    recoveryPrompt,
-    historyOpen,
-    handleToggleTimer,
-    handleToggleMetronome,
-    setMetronomeConfig,
-  ]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [hasModalOpen, handleToggleTimer, handleToggleMetronome, setMetronomeConfig]);
 
   const lastPractisedBySongId = useMemo(() => {
     if (!library) return {};
@@ -1153,19 +1134,6 @@ export const App: React.FC = () => {
       setDeleteConfirmSong(null);
     }
   };
-
-  const isReadOnly = Boolean(library?.readOnlyReason);
-  const hasModalOpen = Boolean(
-    editorState ||
-      lockPrompt ||
-      newerSchemaPrompt ||
-      duplicateDocPrompt ||
-      deleteConfirmSong ||
-      switchLibraryPrompt ||
-      savePanelDrafts ||
-      recoveryPrompt ||
-      historyOpen
-  );
 
   const closeMetronomePopoverAndReturnFocus = useCallback(() => {
     setMetronomePanelOpen(false);
