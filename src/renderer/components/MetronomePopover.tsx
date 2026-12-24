@@ -57,7 +57,7 @@ interface MetronomePopoverProps {
   onLoadPreset: (preset: MetronomePreset) => void;
   onSavePreset: (name: string, existingId?: string) => Promise<void>;
   onRenamePreset: (presetId: string, name: string) => Promise<void>;
-  onDeletePreset: (presetId: string) => Promise<void>;
+  onRequestDeletePreset: (preset: MetronomePreset) => void;
   onClose: () => void;
 }
 
@@ -182,7 +182,7 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
       onLoadPreset,
       onSavePreset,
       onRenamePreset,
-      onDeletePreset,
+      onRequestDeletePreset,
       onClose,
     },
     ref
@@ -271,6 +271,7 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
     const canUseDottedQuarter = supportsDottedQuarter(config.timeSignature);
     const effectiveBeats = getEffectiveBeatsPerBar(config.timeSignature, config.beatUnit);
     const selectedPreset = presets.find((p) => p.id === selectedPresetId) ?? null;
+    const effectiveSelectedPresetId = selectedPreset ? selectedPreset.id : '';
 
     const beatsPerRow = getBeatsPerRow(effectiveBeats);
     const rowCount = Math.ceil(effectiveBeats / beatsPerRow);
@@ -321,22 +322,14 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
       onChangeAccents(next);
     };
 
-    const handleDeleteSelected = async () => {
+    const handleDeleteSelected = () => {
       if (!selectedPreset) return;
       setPresetError(null);
-      setSavingPreset(true);
-      try {
-        await onDeletePreset(selectedPreset.id);
-        setSelectedPresetId('');
-        if (nameMode?.kind === 'rename' && nameMode.presetId === selectedPreset.id) {
-          setNameMode(null);
-          setNameDraft('');
-        }
-      } catch (err) {
-        setPresetError(err instanceof Error ? err.message : 'Could not delete preset.');
-      } finally {
-        setSavingPreset(false);
+      if (nameMode?.kind === 'rename' && nameMode.presetId === selectedPreset.id) {
+        setNameMode(null);
+        setNameDraft('');
       }
+      onRequestDeletePreset(selectedPreset);
     };
 
     const presetDisabledTitle = !canEditPresets
@@ -409,7 +402,7 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                     data-testid="metronome-preset-select"
                     disabled={!canEditPresets}
                     title={presetDisabledTitle}
-                    value={selectedPresetId}
+                    value={effectiveSelectedPresetId}
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setSelectedPresetId(nextId);
@@ -449,7 +442,7 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                           label: 'Delete',
                           danger: true,
                           disabled: !canEditPresets || savingPreset,
-                          onSelect: () => void handleDeleteSelected(),
+                          onSelect: handleDeleteSelected,
                         },
                       ]}
                     >

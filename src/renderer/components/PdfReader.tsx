@@ -881,7 +881,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </span>
             <span>
               <strong>Tuning:</strong>{' '}
-              {tuningMeta ? tuningMeta.name : song.tuningId ?? 'Not set'}
+              {tuningMeta ? tuningMeta.name : song.tuningId ? 'Missing tuning' : 'Not set'}
               {song.capo > 0 ? ` · Capo ${song.capo}` : ''}
             </span>
             <span>
