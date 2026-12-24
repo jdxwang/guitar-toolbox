@@ -4,6 +4,12 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+
+- **Consistent controls:** view mode, fretboard pitch/label toggles, History tabs and metronome subdivisions now share the same sliding segmented control. Toggle buttons such as Song Info and Fretboard share one active style, reserving solid blue for primary actions.
+- **Readable History:** History now opens wider (up to 960px) to give tables and charts more room. Dates show "Today", "Yesterday" or "24 Dec" (with the year for older dates), durations show `h m s` (omitting leading zero units), and "This Week (Mon)" is now "This week".
+- **Typography, spacing & contrast:** unified text sizes, corner radii and spacing tokens across the interface, and improved colour contrast for buttons, badges and the running timer in both light and dark themes.
+
 ## [0.3.1] - 2026-12-24
 
 ### Changed
