@@ -248,6 +248,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
                       <button
                         type="button"
                         className={`btn btn-sm ${row.perfectText ? 'btn-active' : ''}`}
+                        aria-pressed={Boolean(row.perfectText)}
                         onClick={() => handleToggleRating(row, 'perfectText')}
                         title={
                           highestUsed
@@ -275,6 +276,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
                       <button
                         type="button"
                         className={`btn btn-sm ${row.cleanText ? 'btn-active' : ''}`}
+                        aria-pressed={Boolean(row.cleanText)}
                         onClick={() => handleToggleRating(row, 'cleanText')}
                         title={
                           highestUsed
@@ -302,6 +304,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
                       <button
                         type="button"
                         className={`btn btn-sm ${row.sloppyText ? 'btn-active' : ''}`}
+                        aria-pressed={Boolean(row.sloppyText)}
                         onClick={() => handleToggleRating(row, 'sloppyText')}
                         title={
                           highestUsed

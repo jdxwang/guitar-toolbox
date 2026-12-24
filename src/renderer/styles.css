@@ -482,6 +482,18 @@ textarea {
   border-color: var(--accent-hover);
 }
 
+.btn-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-hover);
+  font-weight: 600;
+}
+
+.btn-active:hover:not(:disabled) {
+  background: var(--accent-soft);
+  border-color: var(--accent-hover);
+}
+
 .btn-danger {
   background: var(--danger-soft);
   border-color: var(--danger);
