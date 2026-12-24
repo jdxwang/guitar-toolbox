@@ -27,6 +27,8 @@ interface PdfReaderProps {
   song: SongRecord;
   document: DocumentRecord | null;
   customTunings: CustomTuning[];
+  selectedSectionId: string;
+  onSelectSection: (sectionId: string) => void;
   onRegisterJump?: (jumpFn: ((songPage: number) => void) | null) => void;
   shortcutsDisabled: boolean;
   isReadOnly: boolean;
@@ -224,6 +226,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   song,
   document,
   customTunings,
+  selectedSectionId,
+  onSelectSection,
   onRegisterJump,
   shortcutsDisabled,
   isReadOnly,
@@ -769,6 +773,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           >
             Next →
           </button>
+          {song.sections.length > 0 && (
+            <>
+              <div className="bottom-divider" />
+              <label className="reader-section">
+                <span className="muted">Section:</span>
+                <select
+                  className="select"
+                  aria-label="Section"
+                  value={selectedSectionId}
+                  onChange={(e) => onSelectSection(e.target.value)}
+                >
+                  <option value="">Whole song</option>
+                  {song.sections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      {sec.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </>
+          )}
         </div>
 
         <div className="reader-toolbar-group">

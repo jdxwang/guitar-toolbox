@@ -189,7 +189,8 @@ test('Switching library while practice timer is running prompts to save or disca
     await expect(page.getByTestId('timer-toggle')).toHaveText('Pause');
     await page.waitForTimeout(1200);
 
-    // Click Switch Library -> must prompt to save or discard
+    // Open Menu and click Switch Library -> must prompt to save or discard
+    await page.getByTestId('bottom-menu-toggle').click();
     await page.getByRole('button', { name: 'Switch Library' }).click();
     await expect(page.getByTestId('switch-library-modal')).toBeVisible();
 

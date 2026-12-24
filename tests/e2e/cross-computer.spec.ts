@@ -141,6 +141,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
     await pageB.getByTestId('fretboard-toggle').click();
 
     // Confirm 2 records & Song Progress metrics
+    await pageB.getByTestId('bottom-menu-toggle').click();
     await pageB.getByTestId('history-open').click();
     await expect(pageB.getByTestId('practice-history-list').locator('.history-item')).toHaveCount(2);
     await pageB.getByTestId('progress-tab-songs').click();
@@ -174,6 +175,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
   try {
     const pageA3 = await appA3.firstWindow();
     await pageA3.waitForLoadState('domcontentloaded');
+    await pageA3.getByTestId('bottom-menu-toggle').click();
     await expect(pageA3.getByTestId('history-open')).toContainText('History (2)');
 
     await pageA3.getByTestId('history-open').click();
