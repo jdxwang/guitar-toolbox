@@ -220,6 +220,9 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     await popover.getByRole('button', { name: 'Preset actions' }).click();
     await popover.getByRole('button', { name: 'Delete' }).click();
+    const deletePresetDialog = page2.getByTestId('delete-preset-modal');
+    await expect(deletePresetDialog).toBeVisible();
+    await deletePresetDialog.getByRole('button', { name: 'Delete Preset' }).click();
     await expect(page2.getByTestId('metronome-preset-select')).toContainText('No presets saved');
   } finally {
     await app.close();
@@ -375,10 +378,12 @@ test('Metronome popover: beats, keyboard Space/Enter, closing, playback, scrolli
     await page.getByTestId('metronome-preset-select').selectOption(edited24.id);
     await popover.getByRole('button', { name: 'Preset actions' }).click();
     await popover.getByRole('button', { name: 'Delete' }).click();
+    await page.getByTestId('delete-preset-modal').getByRole('button', { name: 'Delete Preset' }).click();
     await expect(page.getByTestId('metronome-preset-select')).not.toContainText('24 Beat Edited');
     await page.getByTestId('metronome-preset-select').selectOption(preset24Id);
     await popover.getByRole('button', { name: 'Preset actions' }).click();
     await popover.getByRole('button', { name: 'Delete' }).click();
+    await page.getByTestId('delete-preset-modal').getByRole('button', { name: 'Delete Preset' }).click();
     await expect(page.getByTestId('metronome-preset-select')).toContainText('No presets saved');
     await popover.getByLabel('Beats per bar').selectOption('4');
 

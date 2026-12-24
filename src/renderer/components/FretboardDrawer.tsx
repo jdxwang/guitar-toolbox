@@ -12,6 +12,7 @@ import {
   type FretboardLabelMode,
   type FretboardPitchView,
   type FretCount,
+  type TuningDefinition,
 } from '../../core/musicTheory';
 import type { CustomTuning, SongRecord } from '../../core/schemas';
 
@@ -31,7 +32,7 @@ interface FretboardDrawerProps {
   onChangeExplore: (next: FretboardExploreState) => void;
   onSaveToSong: (state: FretboardExploreState) => Promise<void>;
   onSaveCustomTuning: (input: SaveCustomTuningInput) => Promise<void>;
-  onDeleteCustomTuning: (tuningId: string) => Promise<void>;
+  onRequestDeleteCustomTuning: (tuning: TuningDefinition) => void;
   onClose: () => void;
 }
 
@@ -47,7 +48,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
   onChangeExplore,
   onSaveToSong,
   onSaveCustomTuning,
-  onDeleteCustomTuning,
+  onRequestDeleteCustomTuning,
   onClose,
 }) => {
   const [fretCount, setFretCount] = useState<FretCount>(22);
@@ -231,17 +232,11 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               className="btn btn-sm btn-danger"
               onClick={() => {
                 setDrawerError(null);
-                void onDeleteCustomTuning(activeTuning.id)
-                  .then(() => {
-                    onChangeExplore({ ...explore, tuningId: 'standard' });
-                  })
-                  .catch((err) => {
-                    setDrawerError(formatUserError(err, 'Could not delete custom tuning.'));
-                  });
+                onRequestDeleteCustomTuning(activeTuning);
               }}
               title="Delete selected custom tuning"
             >
-              Del Tuning
+              Delete tuning
             </button>
           )}
 

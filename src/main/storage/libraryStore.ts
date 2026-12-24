@@ -1271,6 +1271,13 @@ export class LibraryStore {
 
   async deleteCustomTuning(tuningId: string): Promise<CustomTuning[]> {
     const state = await this.requireWritableSettingsVerified();
+    const usingSongs = state.songs.filter((s) => s.tuningId === tuningId);
+    if (usingSongs.length > 0) {
+      const names = usingSongs.map((s) => s.title).join(', ');
+      throw new Error(
+        `This custom tuning is in use and cannot be deleted (${names}). Change those songs' tuning first.`
+      );
+    }
     const nextTunings = state.settings.customTunings.filter((t) => t.id !== tuningId);
     const updatedSettings: LibrarySettings = SettingsSchema.parse({
       ...state.settings,

@@ -28,6 +28,7 @@ import {
   type MetronomeSubdivision,
 } from '../core/metronome';
 import { SIDEBAR_DEFAULT_WIDTH } from '../core/constants';
+import type { TuningDefinition } from '../core/musicTheory';
 import { docPageToSongPage } from '../core/pdfReader';
 import {
   extractDraftsFromRecovery,
@@ -87,6 +88,11 @@ export const App: React.FC = () => {
   } | null>(null);
   const [duplicateDocPrompt, setDuplicateDocPrompt] = useState<DocumentRecord | null>(null);
   const [deleteConfirmSong, setDeleteConfirmSong] = useState<SongRecord | null>(null);
+  const [deleteTuningPrompt, setDeleteTuningPrompt] = useState<{
+    tuning: TuningDefinition;
+    usingSongs: SongRecord[];
+  } | null>(null);
+  const [deleteConfirmPreset, setDeleteConfirmPreset] = useState<MetronomePreset | null>(null);
   const [switchLibraryPrompt, setSwitchLibraryPrompt] = useState(false);
   const [pendingSwitchAfterSave, setPendingSwitchAfterSave] = useState(false);
   const [editorState, setEditorState] = useState<
@@ -96,6 +102,8 @@ export const App: React.FC = () => {
   >(null);
   const bottomMenuBtnRef = useRef<HTMLButtonElement>(null);
   const deleteSongCancelRef = useRef<HTMLButtonElement>(null);
+  const deleteTuningCancelRef = useRef<HTMLButtonElement>(null);
+  const deletePresetCancelRef = useRef<HTMLButtonElement>(null);
   const switchLibraryCancelRef = useRef<HTMLButtonElement>(null);
   const recoverSessionBtnRef = useRef<HTMLButtonElement>(null);
   const cancelDiscardRecoveryRef = useRef<HTMLButtonElement>(null);
@@ -811,6 +819,44 @@ export const App: React.FC = () => {
     );
   }, []);
 
+  const handleRequestDeleteCustomTuning = useCallback(
+    (tuning: TuningDefinition) => {
+      const usingSongs = (library?.songs ?? []).filter((s) => s.tuningId === tuning.id);
+      setActionError(null);
+      setDeleteTuningPrompt({ tuning, usingSongs });
+    },
+    [library]
+  );
+
+  const handleConfirmDeleteCustomTuning = useCallback(async () => {
+    if (!deleteTuningPrompt) return;
+    const { tuning } = deleteTuningPrompt;
+    setActionError(null);
+    try {
+      await handleDeleteCustomTuning(tuning.id);
+      setFretboardExplore((prev) =>
+        prev.tuningId === tuning.id ? { ...prev, tuningId: 'standard' } : prev
+      );
+      setDeleteTuningPrompt(null);
+    } catch (err) {
+      setActionError(formatUserError(err, 'Could not delete custom tuning.'));
+      setDeleteTuningPrompt(null);
+    }
+  }, [deleteTuningPrompt, handleDeleteCustomTuning]);
+
+  const handleConfirmDeletePreset = useCallback(async () => {
+    if (!deleteConfirmPreset) return;
+    const preset = deleteConfirmPreset;
+    setActionError(null);
+    try {
+      await handleDeletePreset(preset.id);
+      setDeleteConfirmPreset(null);
+    } catch (err) {
+      setActionError(formatUserError(err, 'Could not delete preset.'));
+      setDeleteConfirmPreset(null);
+    }
+  }, [deleteConfirmPreset, handleDeletePreset]);
+
   const isReadOnly = Boolean(library?.readOnlyReason);
   const hasModalOpen = Boolean(
     editorState ||
@@ -818,6 +864,8 @@ export const App: React.FC = () => {
       newerSchemaPrompt ||
       duplicateDocPrompt ||
       deleteConfirmSong ||
+      deleteTuningPrompt ||
+      deleteConfirmPreset ||
       switchLibraryPrompt ||
       savePanelDrafts ||
       recoveryPrompt ||
@@ -1780,7 +1828,7 @@ export const App: React.FC = () => {
               onChangeExplore={setFretboardExplore}
               onSaveToSong={handleSaveFretboardToSong}
               onSaveCustomTuning={handleSaveCustomTuning}
-              onDeleteCustomTuning={handleDeleteCustomTuning}
+              onRequestDeleteCustomTuning={handleRequestDeleteCustomTuning}
               onClose={() => setFretboardOpen(false)}
             />
           )}
@@ -1807,7 +1855,7 @@ export const App: React.FC = () => {
           onLoadPreset={handleLoadPreset}
           onSavePreset={handleSavePreset}
           onRenamePreset={handleRenamePreset}
-          onDeletePreset={handleDeletePreset}
+          onRequestDeletePreset={(preset) => setDeleteConfirmPreset(preset)}
           onClose={closeMetronomePopoverAndReturnFocus}
         />
       )}
@@ -2117,6 +2165,114 @@ export const App: React.FC = () => {
             Are you sure you want to permanently delete{' '}
             <strong>{deleteConfirmSong.title}</strong>? The imported PDF file will remain in the
             library.
+          </p>
+        </Modal>
+      )}
+
+      {deleteTuningPrompt &&
+        (deleteTuningPrompt.usingSongs.length > 0 ? (
+          <Modal
+            title="Tuning Is in Use"
+            ariaLabel="Tuning in use"
+            size="sm"
+            dismissable={true}
+            onRequestClose={() => setDeleteTuningPrompt(null)}
+            testId="tuning-in-use-modal"
+            footer={
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setDeleteTuningPrompt(null)}
+              >
+                OK
+              </button>
+            }
+          >
+            <p style={{ margin: 0 }}>
+              <strong>{deleteTuningPrompt.tuning.name}</strong> cannot be deleted because it is
+              used by {deleteTuningPrompt.usingSongs.length === 1 ? 'this song' : 'these songs'}:
+            </p>
+            <ul className="banner-list" style={{ margin: 0 }}>
+              {deleteTuningPrompt.usingSongs.map((song) => (
+                <li key={song.id}>
+                  {song.title}
+                  {song.archived ? ' (Archived)' : ''}
+                </li>
+              ))}
+            </ul>
+            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+              Change {deleteTuningPrompt.usingSongs.length === 1 ? 'its' : 'their'} tuning first.
+            </p>
+          </Modal>
+        ) : (
+          <Modal
+            title="Delete Custom Tuning?"
+            ariaLabel="Delete custom tuning"
+            size="sm"
+            dismissable={true}
+            onRequestClose={() => setDeleteTuningPrompt(null)}
+            initialFocusRef={deleteTuningCancelRef}
+            testId="delete-tuning-modal"
+            footer={
+              <>
+                <button
+                  ref={deleteTuningCancelRef}
+                  type="button"
+                  className="btn"
+                  onClick={() => setDeleteTuningPrompt(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => void handleConfirmDeleteCustomTuning()}
+                >
+                  Delete Tuning
+                </button>
+              </>
+            }
+          >
+            <p style={{ margin: 0 }}>
+              Are you sure you want to delete{' '}
+              <strong>{deleteTuningPrompt.tuning.name}</strong> (
+              {deleteTuningPrompt.tuning.notes.join(' ')})?
+            </p>
+          </Modal>
+        ))}
+
+      {deleteConfirmPreset && (
+        <Modal
+          title="Delete Preset?"
+          ariaLabel="Delete metronome preset"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setDeleteConfirmPreset(null)}
+          initialFocusRef={deletePresetCancelRef}
+          testId="delete-preset-modal"
+          footer={
+            <>
+              <button
+                ref={deletePresetCancelRef}
+                type="button"
+                className="btn"
+                onClick={() => setDeleteConfirmPreset(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleConfirmDeletePreset()}
+              >
+                Delete Preset
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            Are you sure you want to delete the preset{' '}
+            <strong>{deleteConfirmPreset.name}</strong>?
           </p>
         </Modal>
       )}

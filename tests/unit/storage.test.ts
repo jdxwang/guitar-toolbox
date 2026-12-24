@@ -432,4 +432,56 @@ describe('LibraryStore and storage rules', () => {
     await expect(store.getDocumentPdfInfo(imported.document.id)).rejects.toThrow(/PDF_MISSING/);
     await store.close();
   });
+
+  it('blocks deleting a custom tuning used by active or archived songs and allows it once unused', async () => {
+    const pdf = path.join(fixturesDir, 'TuningUsage.pdf');
+    await createSamplePdf(pdf, 2, 'tuning-usage');
+
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    const imported = await store.importPdf(pdf);
+    if (imported.status !== 'imported') throw new Error('expected imported');
+
+    const tunings = await store.saveCustomTuning({
+      name: 'Open C',
+      notes: ['C', 'G', 'C', 'G', 'C', 'E'],
+      writtenShift: 0,
+    });
+    const openC = tunings[0]!;
+
+    const song = await store.createSong({
+      title: 'Archived Tuning Song',
+      artist: 'Tester',
+      attachments: [
+        { id: 'att-tu', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 },
+      ],
+      tuningId: openC.id,
+      capo: 0,
+      sections: [],
+      notes: '',
+    });
+
+    // Active song blocks deletion
+    await expect(store.deleteCustomTuning(openC.id)).rejects.toThrow(/Archived Tuning Song/);
+
+    // Archived song still blocks deletion
+    await store.setSongArchived(song.id, true);
+    await expect(store.deleteCustomTuning(openC.id)).rejects.toThrow(/Archived Tuning Song/);
+
+    // Once the song no longer uses the tuning, deletion succeeds
+    await store.updateSong({
+      id: song.id,
+      title: song.title,
+      artist: song.artist,
+      attachments: song.attachments,
+      tuningId: 'standard',
+      capo: 0,
+      sections: [],
+      notes: '',
+      archived: true,
+    });
+    const remaining = await store.deleteCustomTuning(openC.id);
+    expect(remaining).toHaveLength(0);
+    await store.close();
+  });
 });

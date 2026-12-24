@@ -202,6 +202,8 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
     ]
   );
 
+  const isMissingTuning = Boolean(tuningId && !allTunings.some((t) => t.id === tuningId));
+
   const handleRequestClose = () => {
     if (saving) return;
     if (isDirty) {
@@ -593,6 +595,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
                 onChange={(e) => setTuningId(e.target.value)}
               >
                 <option value="">Not set</option>
+                {isMissingTuning && <option value={tuningId}>Missing tuning</option>}
                 {allTunings.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name} ({t.notes.join(' ')})
