@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   MAX_TIME_SIGNATURE_BEATS,
   SCALES,
@@ -9,6 +9,7 @@ import {
 import type { CreateSongInput, UpdateSongInput } from '../../core/ipc';
 import { getAllTunings } from '../../core/musicTheory';
 import type { CustomTuning, DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
+import { Modal } from './Modal';
 import { PdfThumbnailPicker } from './PdfThumbnailPicker';
 
 interface SongEditorModalProps {
@@ -87,6 +88,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const titleInputRef = useRef<HTMLInputElement>(null);
 
   const selectedDoc = useMemo(
     () => documents.find((d) => d.id === documentId) ?? null,
@@ -266,33 +268,62 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={mode === 'create' ? 'Add Song' : 'Edit Song'}>
-      <div className="modal">
-        <div className="modal-header">
-          <h2>{mode === 'create' ? 'Add Song' : 'Edit Song'}</h2>
-          <button type="button" className="btn btn-sm" onClick={onClose}>
-            Close
+    <Modal
+      title={mode === 'create' ? 'Add Song' : 'Edit Song'}
+      ariaLabel={mode === 'create' ? 'Add Song' : 'Edit Song'}
+      dismissable={true}
+      onRequestClose={() => {
+        if (!saving) onClose();
+      }}
+      initialFocusRef={titleInputRef}
+      headerExtra={
+        <button type="button" className="btn btn-sm" onClick={onClose} disabled={saving}>
+          Close
+        </button>
+      }
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose} disabled={saving}>
+            Cancel
           </button>
-        </div>
-
-        <div className="modal-body">
-          {error && (
-            <div className="banner" role="alert">
-              {error}
-            </div>
+          {mode === 'create' && selectedDoc && selectedDoc.pageCount > 1 && (
+            <button
+              type="button"
+              className="btn"
+              disabled={saving}
+              onClick={() => void handleSubmit(true)}
+            >
+              Save &amp; Add Another
+            </button>
           )}
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={saving}
+            onClick={() => void handleSubmit(false)}
+          >
+            {saving ? 'Saving…' : 'Save Song'}
+          </button>
+        </>
+      }
+    >
+      {error && (
+        <div className="banner" role="alert">
+          {error}
+        </div>
+      )}
 
           <div className="form-row">
             <div className="form-field">
               <label htmlFor="song-title">Title *</label>
               <input
+                ref={titleInputRef}
                 id="song-title"
                 className="input"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Little Wing"
-                autoFocus
               />
             </div>
             <div className="form-field">
@@ -558,32 +589,6 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
               placeholder="Practice reminders, tone settings, etc."
             />
           </div>
-        </div>
-
-        <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
-            Cancel
-          </button>
-          {mode === 'create' && selectedDoc && selectedDoc.pageCount > 1 && (
-            <button
-              type="button"
-              className="btn"
-              disabled={saving}
-              onClick={() => void handleSubmit(true)}
-            >
-              Save &amp; Add Another
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={saving}
-            onClick={() => void handleSubmit(false)}
-          >
-            {saving ? 'Saving…' : 'Save Song'}
-          </button>
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 };

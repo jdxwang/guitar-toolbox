@@ -901,10 +901,6 @@ test('Songs in an unsaved recovery or save-panel session cannot be deleted via k
 
     const songList = () => page.getByTestId('song-list');
     const row = (title: string) => songList().locator('.song-row').filter({ hasText: title });
-    const actions = (title: string) => row(title).getByRole('button', { name: 'Song actions' });
-    const menuItem = (title: string, name: string) =>
-      row(title).getByRole('button', { name, exact: true });
-    const deleteDialog = () => page.getByRole('dialog', { name: 'Delete Song' });
 
     // Start practising Session Song so recovery.json is written, then crash-close
     await row('Session Song').getByText('Session Song').click();
@@ -916,41 +912,33 @@ test('Songs in an unsaved recovery or save-panel session cannot be deleted via k
     ({ app, page } = await launchApp());
     await expect(page.getByTestId('recovery-prompt-modal')).toBeVisible();
 
-    const tryKeyboardDelete = async (title: string) => {
-      await row(title).locator('.song-item').focus();
-      await page.keyboard.press('Tab');
-      await expect(actions(title)).toBeFocused();
-      await page.keyboard.press('Enter');
-      await expect(menuItem(title, 'Delete')).toBeVisible();
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      await expect(menuItem(title, 'Delete')).toBeFocused();
-      await page.keyboard.press('Enter');
+    const assertSidebarInert = async () => {
+      // Background song list is inert behind the modal <dialog>: focusing or tabbing cannot reach it
+      await row('Session Song').locator('.song-item').evaluate((el) => (el as HTMLElement).focus());
+      for (let i = 0; i < 6; i += 1) {
+        await page.keyboard.press('Tab');
+        const insideDialog = await page.evaluate(() =>
+          Boolean(document.activeElement?.closest('dialog[open]'))
+        );
+        expect(insideDialog).toBe(true);
+      }
+      await expect(row('Session Song')).toBeVisible();
     };
 
-    // 1. With recovery prompt open: Session Song must be refused
-    await tryKeyboardDelete('Session Song');
-    await expect(deleteDialog()).not.toBeVisible();
-    await expect(page.getByRole('alert')).toContainText(/before deleting this song/i);
-    await expect(row('Session Song')).toBeVisible();
-    await page.getByRole('button', { name: 'Dismiss' }).press('Enter');
-    await expect(page.getByRole('alert')).toHaveCount(0);
+    // 1. With recovery prompt open: sidebar is inert behind the modal
+    await assertSidebarInert();
 
-    // 2. Open the save panel from recovery prompt: Session Song must still be refused
+    // 2. Open the save panel from recovery prompt: sidebar remains inert behind the modal
     await page.getByRole('button', { name: 'Recover Session' }).click();
     await expect(page.getByTestId('practice-save-modal')).toBeVisible();
+    await assertSidebarInert();
 
-    await tryKeyboardDelete('Session Song');
-    await expect(deleteDialog()).not.toBeVisible();
-    await expect(page.getByRole('alert')).toContainText(/before deleting this song/i);
-    await expect(row('Session Song')).toBeVisible();
-
-    // Unrelated song can still be deleted while save panel is open
-    await tryKeyboardDelete('Other Song');
-    await expect(deleteDialog()).toBeVisible();
-    await deleteDialog().getByRole('button', { name: 'Delete Permanently' }).press('Enter');
-    await expect(row('Other Song')).toHaveCount(0);
+    // 3. Discarding the session restores access to the sidebar
+    await page.getByRole('button', { name: 'Discard Session' }).click();
+    await page.getByRole('button', { name: 'Confirm Discard All' }).click();
+    await expect(page.getByTestId('practice-save-modal')).not.toBeVisible();
+    await row('Other Song').locator('.song-item').focus();
+    await expect(row('Other Song').locator('.song-item')).toBeFocused();
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });

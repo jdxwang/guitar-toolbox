@@ -57,6 +57,7 @@ import {
   MetronomePopover,
   type MetronomePopoverHandle,
 } from './components/MetronomePopover';
+import { Modal } from './components/Modal';
 import { PdfReader } from './components/PdfReader';
 import { PracticeHistoryModal } from './components/PracticeHistoryModal';
 import { PracticeSaveModal } from './components/PracticeSaveModal';
@@ -93,6 +94,11 @@ export const App: React.FC = () => {
     | { mode: 'edit'; song: SongRecord }
     | null
   >(null);
+  const bottomMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const deleteSongCancelRef = useRef<HTMLButtonElement>(null);
+  const switchLibraryCancelRef = useRef<HTMLButtonElement>(null);
+  const recoverSessionBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelDiscardRecoveryRef = useRef<HTMLButtonElement>(null);
 
   // UI state
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -159,6 +165,12 @@ export const App: React.FC = () => {
     tuningId: 'standard',
     capo: 0,
   });
+
+  useEffect(() => {
+    if (recoveryPrompt && confirmDiscardRecovery) {
+      cancelDiscardRecoveryRef.current?.focus();
+    }
+  }, [recoveryPrompt, confirmDiscardRecovery]);
 
   useEffect(() => {
     metronomeRunningRef.current = metronomeRunning;
@@ -1803,6 +1815,7 @@ export const App: React.FC = () => {
       <footer className="bottom-bar">
         <div className="bottom-bar-group bottom-left">
           <button
+            ref={bottomMenuBtnRef}
             type="button"
             className="btn btn-icon bottom-menu-btn"
             aria-label="Menu"
@@ -1961,29 +1974,14 @@ export const App: React.FC = () => {
       )}
 
       {lockPrompt && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Library in use">
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <h2>Library Is Already Open</h2>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0 }}>
-                This library appears to be open on another computer:
-              </p>
-              <div className="detail-card">
-                <div>
-                  <strong>Computer:</strong> {lockPrompt.lock.hostname} ({lockPrompt.lock.platform})
-                </div>
-                <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                  Last active: {new Date(lockPrompt.lock.refreshedAt).toLocaleString()}
-                </div>
-              </div>
-              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                Opening the same library on two computers at once is not supported. Close the app on
-                the other computer first, or open anyway if it crashed.
-              </p>
-            </div>
-            <div className="modal-footer">
+        <Modal
+          title="Library Is Already Open"
+          ariaLabel="Library in use"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setLockPrompt(null)}
+          footer={
+            <>
               <button type="button" className="btn" onClick={() => setLockPrompt(null)}>
                 Cancel
               </button>
@@ -1999,59 +1997,65 @@ export const App: React.FC = () => {
               >
                 Open Anyway
               </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            This library appears to be open on another computer:
+          </p>
+          <div className="detail-card">
+            <div>
+              <strong>Computer:</strong> {lockPrompt.lock.hostname} ({lockPrompt.lock.platform})
+            </div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+              Last active: {new Date(lockPrompt.lock.refreshedAt).toLocaleString()}
             </div>
           </div>
-        </div>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            Opening the same library on two computers at once is not supported. Close the app on
+            the other computer first, or open anyway if it crashed.
+          </p>
+        </Modal>
       )}
 
       {newerSchemaPrompt && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Update required">
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <h2>Newer Library Format</h2>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0 }}>
-                The library at <code>{newerSchemaPrompt.libraryPath}</code> uses schema version{' '}
-                <strong>{newerSchemaPrompt.foundVersion}</strong>, which is newer than this version
-                of guitar-toolbox supports.
-              </p>
-              <p className="muted" style={{ margin: 0 }}>
-                To protect your data, no changes were written. Please update guitar-toolbox and try
-                again.
-              </p>
-            </div>
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setNewerSchemaPrompt(null)}
-              >
-                OK
-              </button>
-            </div>
-          </div>
-        </div>
+        <Modal
+          title="Newer Library Format"
+          ariaLabel="Update required"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setNewerSchemaPrompt(null)}
+          footer={
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => setNewerSchemaPrompt(null)}
+            >
+              OK
+            </button>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            The library at <code>{newerSchemaPrompt.libraryPath}</code> uses schema version{' '}
+            <strong>{newerSchemaPrompt.foundVersion}</strong>, which is newer than this version
+            of guitar-toolbox supports.
+          </p>
+          <p className="muted" style={{ margin: 0 }}>
+            To protect your data, no changes were written. Please update guitar-toolbox and try
+            again.
+          </p>
+        </Modal>
       )}
 
       {duplicateDocPrompt && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Duplicate PDF">
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <h2>PDF Already in Library</h2>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0 }}>
-                This exact PDF is already imported as{' '}
-                <strong>{duplicateDocPrompt.originalFileName}</strong> (
-                {duplicateDocPrompt.pageCount}{' '}
-                {duplicateDocPrompt.pageCount === 1 ? 'page' : 'pages'}).
-              </p>
-              <p className="muted" style={{ margin: 0 }}>
-                You can add multiple songs from the same PDF without importing another copy.
-              </p>
-            </div>
-            <div className="modal-footer">
+        <Modal
+          title="PDF Already in Library"
+          ariaLabel="Duplicate PDF"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setDuplicateDocPrompt(null)}
+          footer={
+            <>
               <button type="button" className="btn" onClick={() => setDuplicateDocPrompt(null)}>
                 Cancel
               </button>
@@ -2066,26 +2070,37 @@ export const App: React.FC = () => {
               >
                 Use Existing Copy
               </button>
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            This exact PDF is already imported as{' '}
+            <strong>{duplicateDocPrompt.originalFileName}</strong> (
+            {duplicateDocPrompt.pageCount}{' '}
+            {duplicateDocPrompt.pageCount === 1 ? 'page' : 'pages'}).
+          </p>
+          <p className="muted" style={{ margin: 0 }}>
+            You can add multiple songs from the same PDF without importing another copy.
+          </p>
+        </Modal>
       )}
 
       {deleteConfirmSong && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Delete Song">
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <h2>Delete Song Permanently?</h2>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0 }}>
-                Are you sure you want to permanently delete{' '}
-                <strong>{deleteConfirmSong.title}</strong>? The imported PDF file will remain in the
-                library.
-              </p>
-            </div>
-            <div className="modal-footer">
-              <button type="button" className="btn" onClick={() => setDeleteConfirmSong(null)}>
+        <Modal
+          title="Delete Song Permanently?"
+          ariaLabel="Delete Song"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setDeleteConfirmSong(null)}
+          initialFocusRef={deleteSongCancelRef}
+          footer={
+            <>
+              <button
+                ref={deleteSongCancelRef}
+                type="button"
+                className="btn"
+                onClick={() => setDeleteConfirmSong(null)}
+              >
                 Cancel
               </button>
               <button
@@ -2095,104 +2110,104 @@ export const App: React.FC = () => {
               >
                 Delete Permanently
               </button>
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            Are you sure you want to permanently delete{' '}
+            <strong>{deleteConfirmSong.title}</strong>? The imported PDF file will remain in the
+            library.
+          </p>
+        </Modal>
       )}
 
       {recoveryPrompt && library && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Recover unsaved practice session"
-          data-testid="recovery-prompt-modal"
+        <Modal
+          title="Recover Unsaved Practice Session?"
+          ariaLabel="Recover unsaved practice session"
+          size="sm"
+          dismissable={false}
+          initialFocusRef={recoverSessionBtnRef}
+          testId="recovery-prompt-modal"
+          footer={
+            confirmDiscardRecovery ? (
+              <>
+                <button
+                  key="confirm-discard"
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    setRecoveryPrompt(null);
+                    setConfirmDiscardRecovery(false);
+                    void window.guitarToolbox
+                      .clearRecoverySnapshot(library.libraryPath)
+                      .catch(() => {});
+                  }}
+                >
+                  Confirm Discard
+                </button>
+                <button
+                  key="cancel-discard"
+                  ref={cancelDiscardRecoveryRef}
+                  type="button"
+                  className="btn"
+                  onClick={() => setConfirmDiscardRecovery(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  key="discard"
+                  type="button"
+                  className="btn"
+                  onClick={() => setConfirmDiscardRecovery(true)}
+                >
+                  Discard
+                </button>
+                <button
+                  key="recover"
+                  ref={recoverSessionBtnRef}
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const drafts = extractDraftsFromRecovery(recoveryPrompt);
+                    setRecoveryPrompt(null);
+                    setConfirmDiscardRecovery(false);
+                    setSavePanelDrafts({ drafts, isRecovery: true });
+                  }}
+                >
+                  Recover Session
+                </button>
+              </>
+            )
+          }
         >
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <h2>Recover Unsaved Practice Session?</h2>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0 }}>
-                An unsaved practice session was found from{' '}
-                <strong>{new Date(recoveryPrompt.savedAt).toLocaleString()}</strong>.
-              </p>
-              <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-                You can review and save it now, or discard it permanently.
-              </p>
-            </div>
-            <div className="modal-footer">
-              {confirmDiscardRecovery ? (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => {
-                      setRecoveryPrompt(null);
-                      setConfirmDiscardRecovery(false);
-                      void window.guitarToolbox
-                        .clearRecoverySnapshot(library.libraryPath)
-                        .catch(() => {});
-                    }}
-                  >
-                    Confirm Discard
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setConfirmDiscardRecovery(false)}
-                  >
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setConfirmDiscardRecovery(true)}
-                  >
-                    Discard
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => {
-                      const drafts = extractDraftsFromRecovery(recoveryPrompt);
-                      setRecoveryPrompt(null);
-                      setConfirmDiscardRecovery(false);
-                      setSavePanelDrafts({ drafts, isRecovery: true });
-                    }}
-                  >
-                    Recover Session
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
+          <p style={{ margin: 0 }}>
+            An unsaved practice session was found from{' '}
+            <strong>{new Date(recoveryPrompt.savedAt).toLocaleString()}</strong>.
+          </p>
+          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            You can review and save it now, or discard it permanently.
+          </p>
+        </Modal>
       )}
 
       {switchLibraryPrompt && library && (
-        <div
-          className="modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Active practice session"
-          data-testid="switch-library-modal"
-        >
-          <div className="modal modal-sm">
-            <div className="modal-header">
-              <h2>Active Practice Session</h2>
-            </div>
-            <div className="modal-body">
-              <p style={{ margin: 0 }}>
-                You have an active practice timer in this library. Save or discard the current
-                session before switching to another library.
-              </p>
-            </div>
-            <div className="modal-footer">
+        <Modal
+          title="Active Practice Session"
+          ariaLabel="Active practice session"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setSwitchLibraryPrompt(false)}
+          returnFocusRef={bottomMenuBtnRef}
+          initialFocusRef={switchLibraryCancelRef}
+          testId="switch-library-modal"
+          footer={
+            <>
               <button
+                ref={switchLibraryCancelRef}
                 type="button"
                 className="btn"
                 onClick={() => setSwitchLibraryPrompt(false)}
@@ -2234,9 +2249,14 @@ export const App: React.FC = () => {
               >
                 Review &amp; Save
               </button>
-            </div>
-          </div>
-        </div>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>
+            You have an active practice timer in this library. Save or discard the current
+            session before switching to another library.
+          </p>
+        </Modal>
       )}
 
       {savePanelDrafts && library && (
@@ -2256,6 +2276,7 @@ export const App: React.FC = () => {
           songs={library.songs}
           initialSongId={selectedSong?.id ?? null}
           isReadOnly={isReadOnly}
+          returnFocusRef={bottomMenuBtnRef}
           onCreateManual={handleCreateManualRecord}
           onUpdateRecord={handleUpdatePracticeRecord}
           onDeleteRecord={handleDeletePracticeRecord}
