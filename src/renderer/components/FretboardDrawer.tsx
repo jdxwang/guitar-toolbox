@@ -15,6 +15,7 @@ import {
   type TuningDefinition,
 } from '../../core/musicTheory';
 import type { CustomTuning, SongRecord } from '../../core/schemas';
+import { SegmentedControl } from './SegmentedControl';
 
 export interface FretboardExploreState {
   writtenTonic: string;
@@ -274,47 +275,27 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
         </div>
 
         <div className="fretboard-controls">
-          <div className="segmented" role="group" aria-label="Pitch view">
-            <button
-              type="button"
-              className={`btn btn-sm ${pitchView === 'written' ? 'btn-active' : ''}`}
-              aria-pressed={pitchView === 'written'}
-              data-testid="fretboard-view-written"
-              onClick={() => setPitchView('written')}
-            >
-              As written
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${pitchView === 'actual' ? 'btn-active' : ''}`}
-              aria-pressed={pitchView === 'actual'}
-              data-testid="fretboard-view-actual"
-              onClick={() => setPitchView('actual')}
-            >
-              Actual pitch
-            </button>
-          </div>
+          <SegmentedControl<FretboardPitchView>
+            ariaLabel="Pitch view"
+            size="sm"
+            value={pitchView}
+            onChange={setPitchView}
+            options={[
+              { value: 'written', label: 'As written', testId: 'fretboard-view-written' },
+              { value: 'actual', label: 'Actual pitch', testId: 'fretboard-view-actual' },
+            ]}
+          />
 
-          <div className="segmented" role="group" aria-label="Note labels">
-            <button
-              type="button"
-              className={`btn btn-sm ${labelMode === 'note' ? 'btn-active' : ''}`}
-              aria-pressed={labelMode === 'note'}
-              data-testid="fretboard-label-note"
-              onClick={() => setLabelMode('note')}
-            >
-              Notes
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${labelMode === 'interval' ? 'btn-active' : ''}`}
-              aria-pressed={labelMode === 'interval'}
-              data-testid="fretboard-label-interval"
-              onClick={() => setLabelMode('interval')}
-            >
-              Intervals
-            </button>
-          </div>
+          <SegmentedControl<FretboardLabelMode>
+            ariaLabel="Note labels"
+            size="sm"
+            value={labelMode}
+            onChange={setLabelMode}
+            options={[
+              { value: 'note', label: 'Notes', testId: 'fretboard-label-note' },
+              { value: 'interval', label: 'Intervals', testId: 'fretboard-label-interval' },
+            ]}
+          />
 
           {selectedSong && !isReadOnly && (
             <button
@@ -359,7 +340,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
         </div>
 
         <div className="fretboard-window-controls">
-          <label className="checkbox-label" style={{ fontSize: 12 }}>
+          <label className="checkbox-label text-xs">
             <input
               type="checkbox"
               checked={windowEnabled}
@@ -379,7 +360,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               >
                 ◀
               </button>
-              <span className="muted" style={{ fontSize: 12 }} data-testid="fretboard-window-range">
+              <span className="muted text-xs" data-testid="fretboard-window-range">
                 Frets {clampedWindowStart}–{windowEnd}
               </span>
               <button
@@ -392,9 +373,8 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                 ▶
               </button>
               <select
-                className="select"
+                className="select select-inline-xs"
                 aria-label="Fret window width"
-                style={{ width: 'auto', padding: '1px 6px', fontSize: 12 }}
                 value={windowWidth}
                 onChange={(e) => setWindowWidth(Number(e.target.value) as 4 | 5 | 6)}
               >
@@ -430,41 +410,36 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
         >
           <input
             type="text"
-            className="input"
+            className="input input-tuning-name"
             aria-label="Custom tuning name"
             placeholder="Tuning name (e.g. Open C)"
             value={customName}
             onChange={(e) => setCustomName(e.target.value)}
-            style={{ width: 170 }}
           />
           <input
             type="text"
-            className="input"
+            className="input input-tuning-notes"
             aria-label="Custom tuning notes"
             placeholder="6 notes low-to-high (e.g. C G C G C E)"
             value={customNotesText}
             onChange={(e) => setCustomNotesText(e.target.value)}
-            style={{ width: 220 }}
           />
           <label className="fretboard-inline-control">
             <span>Written shift</span>
             <input
               type="number"
-              className="input"
+              className="input input-tuning-strings"
               aria-label="Custom tuning written shift"
               min={-12}
               max={12}
               value={customShift}
               onChange={(e) => setCustomShift(Number(e.target.value) || 0)}
-              style={{ width: 58 }}
             />
           </label>
           <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
             Save Tuning
           </button>
-          {customError && (
-            <span style={{ color: 'var(--danger)', fontSize: 12 }}>{customError}</span>
-          )}
+          {customError && <span className="error-text">{customError}</span>}
         </form>
       )}
 

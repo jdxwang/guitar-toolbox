@@ -23,6 +23,7 @@ import {
 import type { CustomTuning, DocumentRecord, SongRecord } from '../../core/schemas';
 import { isTextEntryTarget } from '../lib/keyboard';
 import { openLibraryPdf, type PdfErrorKind } from '../lib/pdfLoader';
+import { SegmentedControl } from './SegmentedControl';
 
 interface PdfReaderProps {
   song: SongRecord;
@@ -728,7 +729,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   return (
     <div className="reader-root" data-testid="pdf-reader">
       <div className="reader-toolbar">
-        <div className="reader-toolbar-group" style={{ minWidth: 0 }}>
+        <div className="reader-toolbar-group min-w-0">
           {toolbarStart}
           <span className="reader-song-title" title={song.title}>
             {song.title}
@@ -791,29 +792,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         </div>
 
         <div className="reader-toolbar-group">
-          <div className="segmented" role="group" aria-label="View mode">
-            <button
-              type="button"
-              className={`btn btn-sm ${viewState.viewMode === 'single' ? 'btn-primary' : ''}`}
-              onClick={() => handleViewModeChange('single')}
-            >
-              Single
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewState.viewMode === 'two-page' ? 'btn-primary' : ''}`}
-              onClick={() => handleViewModeChange('two-page')}
-            >
-              Two-Page
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewState.viewMode === 'fit-width' ? 'btn-primary' : ''}`}
-              onClick={() => handleViewModeChange('fit-width')}
-            >
-              Fit Width
-            </button>
-          </div>
+          <SegmentedControl<PdfViewMode>
+            ariaLabel="View mode"
+            size="sm"
+            value={viewState.viewMode}
+            onChange={handleViewModeChange}
+            options={[
+              { value: 'single', label: 'Single' },
+              { value: 'two-page', label: 'Two-Page' },
+              { value: 'fit-width', label: 'Fit Width' },
+            ]}
+          />
 
           <div className="bottom-divider" />
 
@@ -840,7 +829,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${viewState.zoomMode === 'fit-page' && viewState.viewMode !== 'fit-width' ? 'btn-primary' : ''}`}
+            className={`btn btn-sm ${viewState.zoomMode === 'fit-page' && viewState.viewMode !== 'fit-width' ? 'btn-active' : ''}`}
+            aria-pressed={viewState.zoomMode === 'fit-page' && viewState.viewMode !== 'fit-width'}
             disabled={viewState.viewMode === 'fit-width'}
             onClick={() => handleFitMode('fit-page')}
           >
@@ -848,7 +838,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </button>
           <button
             type="button"
-            className={`btn btn-sm ${viewState.zoomMode === 'fit-width' ? 'btn-primary' : ''}`}
+            className={`btn btn-sm ${viewState.zoomMode === 'fit-width' ? 'btn-active' : ''}`}
+            aria-pressed={viewState.zoomMode === 'fit-width'}
             onClick={() => handleFitMode('fit-width')}
           >
             Fit Width Zoom
@@ -858,7 +849,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
           <button
             type="button"
-            className={`btn btn-sm ${showSongInfo ? 'btn-primary' : ''}`}
+            className={`btn btn-sm ${showSongInfo ? 'btn-active' : ''}`}
+            aria-pressed={showSongInfo}
             onClick={() => setShowSongInfo((v) => !v)}
           >
             Song Info
@@ -891,7 +883,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 : ''}
             </span>
             {song.sections.length > 0 && (
-              <span style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span className="row-wrap">
                 <strong>Sections:</strong>
                 {song.sections.map((sec) => (
                   <button
@@ -966,11 +958,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </h2>
             <p className="muted">{loadError.message}</p>
             {document && (
-              <p className="muted" style={{ fontSize: 12 }}>
+              <p className="muted text-xs">
                 Expected file: <code>{document.storedRelativePath}</code>
               </p>
             )}
-            <div style={{ marginTop: 14 }}>
+            <div className="mt-3">
               <button
                 type="button"
                 className="btn btn-primary"

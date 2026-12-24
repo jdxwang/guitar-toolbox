@@ -28,6 +28,9 @@ import {
 } from '../../core/metronome';
 import type { MetronomePreset, TimeSignature } from '../../core/schemas';
 import { ActionMenu } from './ActionMenu';
+import { NumericField } from './NumericField';
+import { SegmentedControl } from './SegmentedControl';
+import { Switch } from './Switch';
 
 export interface MetronomePopoverHandle {
   contains: (node: Node | null) => boolean;
@@ -89,76 +92,6 @@ const SUBDIVISION_OPTIONS: readonly {
     dots: [true, false, true],
   },
 ];
-
-interface NumericFieldProps {
-  label: string;
-  ariaLabel: string;
-  value: number;
-  min: number;
-  max: number;
-  onCommit: (next: number) => void;
-}
-
-const NumericField: React.FC<NumericFieldProps> = ({
-  label,
-  ariaLabel,
-  value,
-  min,
-  max,
-  onCommit,
-}) => {
-  const [draft, setDraft] = useState<string | null>(null);
-  const skipNextBlurRef = useRef(false);
-
-  const commitDraft = () => {
-    const current = draft;
-    setDraft(null);
-    if (current === null) return;
-    const parsed = Number.parseInt(current, 10);
-    if (Number.isFinite(parsed)) {
-      const clamped = Math.max(min, Math.min(max, Math.round(parsed)));
-      onCommit(clamped);
-    }
-  };
-
-  return (
-    <label className="mp-field">
-      <span>{label}</span>
-      <input
-        type="text"
-        inputMode="numeric"
-        className="input mp-num-input"
-        aria-label={ariaLabel}
-        value={draft ?? String(value)}
-        onFocus={() => {
-          skipNextBlurRef.current = false;
-          setDraft(String(value));
-        }}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          if (skipNextBlurRef.current) {
-            skipNextBlurRef.current = false;
-            return;
-          }
-          commitDraft();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            commitDraft();
-            skipNextBlurRef.current = true;
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            skipNextBlurRef.current = true;
-            setDraft(null);
-            e.currentTarget.blur();
-          }
-        }}
-      />
-    </label>
-  );
-};
 
 type NameMode = { kind: 'save' } | { kind: 'rename'; presetId: string } | null;
 
@@ -615,37 +548,27 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                 <span className="mp-label">Subdivision</span>
                 <span className="mp-note">{currentSubdivision.note}</span>
               </div>
-              <div className="mp-subdivision-row" role="group" aria-label="Subdivision">
-                <span
-                  className={`mp-sub-thumb ${currentSubdivision.value === 'swing' ? 'is-wide' : ''}`}
-                  style={
-                    {
-                      '--mp-sub-index': SUBDIVISION_OPTIONS.indexOf(currentSubdivision),
-                    } as React.CSSProperties
-                  }
-                  aria-hidden="true"
-                />
-                {SUBDIVISION_OPTIONS.map((opt) => {
-                  const pressed = config.subdivision === opt.value;
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      className={`mp-sub-btn ${pressed ? 'is-active' : ''}`}
-                      aria-pressed={pressed}
-                      aria-label={opt.name}
-                      onClick={() => onChangeSubdivision(opt.value)}
-                    >
-                      <span className="mp-sub-label">{opt.label}</span>
-                      <span className="mp-sub-dots" aria-hidden="true">
-                        {opt.dots.map((filled, i) => (
-                          <span key={i} className={`mp-sub-dot ${filled ? '' : 'is-hollow'}`} />
-                        ))}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+              <SegmentedControl
+                ariaLabel="Subdivision"
+                size="md"
+                stretch
+                className="mp-subdivision-control"
+                value={config.subdivision}
+                onChange={onChangeSubdivision}
+                options={SUBDIVISION_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                  ariaLabel: opt.name,
+                  wide: opt.value === 'swing',
+                  extra: (
+                    <span className="mp-sub-dots" aria-hidden="true">
+                      {opt.dots.map((filled, i) => (
+                        <span key={i} className={`mp-sub-dot ${filled ? '' : 'is-hollow'}`} />
+                      ))}
+                    </span>
+                  ),
+                }))}
+              />
             </div>
 
             {/* Speed trainer */}
@@ -657,18 +580,11 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                     {trainerSummary}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={config.speedTrainer.enabled}
-                  aria-label="Speed trainer"
-                  className={`mp-switch ${config.speedTrainer.enabled ? 'is-on' : ''}`}
-                  onClick={() =>
-                    onChangeSpeedTrainer({ enabled: !config.speedTrainer.enabled })
-                  }
-                >
-                  <span className="mp-switch-thumb" aria-hidden="true" />
-                </button>
+                <Switch
+                  checked={config.speedTrainer.enabled}
+                  onChange={(enabled) => onChangeSpeedTrainer({ enabled })}
+                  ariaLabel="Speed trainer"
+                />
               </div>
 
               {config.speedTrainer.enabled && (
@@ -736,16 +652,11 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                     {mutedSummary}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={config.mutedBars.enabled}
-                  aria-label="Muted bars"
-                  className={`mp-switch ${config.mutedBars.enabled ? 'is-on' : ''}`}
-                  onClick={() => onChangeMutedBars({ enabled: !config.mutedBars.enabled })}
-                >
-                  <span className="mp-switch-thumb" aria-hidden="true" />
-                </button>
+                <Switch
+                  checked={config.mutedBars.enabled}
+                  onChange={(enabled) => onChangeMutedBars({ enabled })}
+                  ariaLabel="Muted bars"
+                />
               </div>
 
               {config.mutedBars.enabled && (
