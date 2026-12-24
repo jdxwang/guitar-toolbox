@@ -377,7 +377,7 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
     const timerToggle = page.getByTestId('timer-toggle');
     const deleteDialog = page.getByRole('dialog', { name: 'Delete Song' });
     const blockedMessage = page.getByText(
-      'Stop the timer and save or discard this session before deleting this song.'
+      'Save or discard the unsaved practice session before deleting this song.'
     );
 
     // Opening the menu, either way, doesn't select the song
@@ -786,6 +786,171 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
     await resizeWindow(1300, 760);
     await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(1024);
     await expect.poll(shownWidth).toBe(await widestAllowed());
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Hiding the library mid-drag saves the width and restores it after restart', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-e2e-hide-drag-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const configPath = path.join(userData, 'config.json');
+
+  const launchApp = async () => {
+    const app = await electron.launch({
+      args: [path.resolve('.')],
+      env: {
+        ...process.env,
+        GUITAR_TOOLBOX_USER_DATA: userData,
+        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+      },
+    });
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    return { app, page };
+  };
+  const savedWidth = async () =>
+    (JSON.parse(await fs.readFile(configPath, 'utf8')) as { sidebarWidth: number }).sidebarWidth;
+
+  let { app, page } = await launchApp();
+  const sidebar = () => page.getByRole('complementary', { name: 'Library' });
+  const handle = () => page.getByRole('separator', { name: 'Resize library' });
+  const shownWidth = async () => (await sidebar().boundingBox())!.width;
+
+  try {
+    await page.getByLabel('Or enter a library folder path').fill(path.join(tmpRoot, 'Library'));
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    expect(await shownWidth()).toBe(310);
+
+    const box = (await handle().boundingBox())!;
+    const startX = box.x + box.width / 2;
+    const startY = box.y + box.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 110, startY, { steps: 5 });
+    await expect.poll(shownWidth).toBe(420);
+
+    // Hide the library with L before releasing the pointer
+    await page.keyboard.press('l');
+    await expect(sidebar()).not.toBeVisible();
+    await page.mouse.up();
+
+    await expect.poll(savedWidth).toBe(420);
+
+    await app.close();
+    ({ app, page } = await launchApp());
+    await expect(sidebar()).toBeVisible();
+    await expect.poll(shownWidth).toBe(420);
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Songs in an unsaved recovery or save-panel session cannot be deleted via keyboard', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-e2e-unsaved-delete-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const libraryDir = path.join(tmpRoot, 'Library');
+  const pdfPath = path.join(tmpRoot, 'Book.pdf');
+  await createSamplePdf(pdfPath, 2, 'Book');
+
+  const launchApp = async () => {
+    const app = await electron.launch({
+      args: [path.resolve('.')],
+      env: {
+        ...process.env,
+        GUITAR_TOOLBOX_USER_DATA: userData,
+        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+      },
+    });
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    return { app, page };
+  };
+
+  let { app, page } = await launchApp();
+
+  try {
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      for (const title of ['Session Song', 'Other Song']) {
+        await api.createSong({
+          title,
+          artist: 'Tester',
+          attachments: [
+            { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 },
+          ],
+          capo: 0,
+          targetBpm: 90,
+          timeSignature: { beats: 4, unit: 4 },
+          sections: [],
+          notes: '',
+        });
+      }
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+
+    const songList = () => page.getByTestId('song-list');
+    const row = (title: string) => songList().locator('.song-row').filter({ hasText: title });
+    const actions = (title: string) => row(title).getByRole('button', { name: 'Song actions' });
+    const menuItem = (title: string, name: string) =>
+      row(title).getByRole('button', { name, exact: true });
+    const deleteDialog = () => page.getByRole('dialog', { name: 'Delete Song' });
+
+    // Start practising Session Song so recovery.json is written, then crash-close
+    await row('Session Song').getByText('Session Song').click();
+    await page.getByTestId('timer-toggle').click();
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
+    await app.close();
+
+    // Reopen -> recovery prompt appears while timer is idle
+    ({ app, page } = await launchApp());
+    await expect(page.getByTestId('recovery-prompt-modal')).toBeVisible();
+
+    const tryKeyboardDelete = async (title: string) => {
+      await row(title).locator('.song-item').focus();
+      await page.keyboard.press('Tab');
+      await expect(actions(title)).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(menuItem(title, 'Delete')).toBeVisible();
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
+      await expect(menuItem(title, 'Delete')).toBeFocused();
+      await page.keyboard.press('Enter');
+    };
+
+    // 1. With recovery prompt open: Session Song must be refused
+    await tryKeyboardDelete('Session Song');
+    await expect(deleteDialog()).not.toBeVisible();
+    await expect(page.getByRole('alert')).toContainText(/before deleting this song/i);
+    await expect(row('Session Song')).toBeVisible();
+    await page.getByRole('button', { name: 'Dismiss' }).press('Enter');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+
+    // 2. Open the save panel from recovery prompt: Session Song must still be refused
+    await page.getByRole('button', { name: 'Recover Session' }).click();
+    await expect(page.getByTestId('practice-save-modal')).toBeVisible();
+
+    await tryKeyboardDelete('Session Song');
+    await expect(deleteDialog()).not.toBeVisible();
+    await expect(page.getByRole('alert')).toContainText(/before deleting this song/i);
+    await expect(row('Session Song')).toBeVisible();
+
+    // Unrelated song can still be deleted while save panel is open
+    await tryKeyboardDelete('Other Song');
+    await expect(deleteDialog()).toBeVisible();
+    await deleteDialog().getByRole('button', { name: 'Delete Permanently' }).press('Enter');
+    await expect(row('Other Song')).toHaveCount(0);
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });

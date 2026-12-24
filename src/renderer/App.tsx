@@ -1084,12 +1084,16 @@ export const App: React.FC = () => {
   const handleRequestDelete = (song: SongRecord) => {
     // Unsaved practice time would be left pointing at a song that no longer exists
     const timer = timerEngineRef.current;
-    const isInSession = [timer.getCurrentDraft(), ...timer.getCompletedDrafts()].some(
-      (draft) => draft?.activity.type === 'song' && draft.activity.songId === song.id
-    );
+    const isInSession = [
+      timer.getCurrentDraft(),
+      ...timer.getCompletedDrafts(),
+      ...(savePanelDrafts?.drafts ?? []),
+      recoveryPrompt?.currentDraft,
+      ...(recoveryPrompt?.completedDrafts ?? []),
+    ].some((draft) => draft?.activity.type === 'song' && draft.activity.songId === song.id);
     if (isInSession) {
       setActionError(
-        'Stop the timer and save or discard this session before deleting this song.'
+        'Save or discard the unsaved practice session before deleting this song.'
       );
       return;
     }

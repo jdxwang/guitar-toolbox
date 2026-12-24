@@ -9,12 +9,22 @@ const CONFIG_FILENAME = 'config.json';
 export class LocalConfigStore {
   private readonly configPath: string;
   private cached: LocalConfig | null = null;
+  private queue: Promise<void> = Promise.resolve();
 
   constructor(userDataDir: string) {
     this.configPath = path.join(userDataDir, CONFIG_FILENAME);
   }
 
-  async load(): Promise<LocalConfig> {
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(task);
+    this.queue = result.then(
+      () => undefined,
+      () => undefined
+    );
+    return result;
+  }
+
+  private async loadUnlocked(): Promise<LocalConfig> {
     if (this.cached) {
       return this.cached;
     }
@@ -48,11 +58,17 @@ export class LocalConfigStore {
     return fresh;
   }
 
-  async update(updater: (current: LocalConfig) => LocalConfig): Promise<LocalConfig> {
-    const current = await this.load();
-    const next = LocalConfigSchema.parse(updater(current));
-    await writeJsonAtomic(this.configPath, next);
-    this.cached = next;
-    return next;
+  load(): Promise<LocalConfig> {
+    return this.enqueue(() => this.loadUnlocked());
+  }
+
+  update(updater: (current: LocalConfig) => LocalConfig): Promise<LocalConfig> {
+    return this.enqueue(async () => {
+      const current = await this.loadUnlocked();
+      const next = LocalConfigSchema.parse(updater(current));
+      await writeJsonAtomic(this.configPath, next);
+      this.cached = next;
+      return next;
+    });
   }
 }

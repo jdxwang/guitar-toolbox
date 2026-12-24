@@ -347,6 +347,60 @@ describe('LibraryStore and storage rules', () => {
     }
   });
 
+  it('serializes concurrent config loads and updates without losing data or blocking after errors', async () => {
+    const userData = path.join(tmpRoot, 'userData-concurrent');
+    const cfgStore = new LocalConfigStore(userData);
+
+    // Concurrent first loads must share the same fresh deviceId
+    const [firstA, firstB] = await Promise.all([cfgStore.load(), cfgStore.load()]);
+    expect(firstA.deviceId).toBe(firstB.deviceId);
+
+    // Concurrent updates to different fields all persist
+    await Promise.all([
+      cfgStore.update((c) => ({ ...c, theme: 'dark' })),
+      cfgStore.update((c) => ({ ...c, volume: 0.4 })),
+      cfgStore.update((c) => ({ ...c, sidebarWidth: 420 })),
+      cfgStore.update((c) => ({ ...c, libraryPath: libraryDir })),
+    ]);
+
+    const afterDiff = await cfgStore.load();
+    expect(afterDiff.theme).toBe('dark');
+    expect(afterDiff.volume).toBe(0.4);
+    expect(afterDiff.sidebarWidth).toBe(420);
+    expect(afterDiff.libraryPath).toBe(libraryDir);
+    expect(await new LocalConfigStore(userData).load()).toEqual(afterDiff);
+
+    // Concurrent updates to the same field: run in call order and last wins
+    const sameFieldResults = await Promise.all([
+      cfgStore.update((c) => ({ ...c, sidebarWidth: 280 })),
+      cfgStore.update((c) => ({ ...c, sidebarWidth: 350 })),
+      cfgStore.update((c) => ({ ...c, sidebarWidth: 480 })),
+    ]);
+    expect(sameFieldResults.map((r) => r.sidebarWidth)).toEqual([280, 350, 480]);
+    expect((await cfgStore.load()).sidebarWidth).toBe(480);
+    expect((await new LocalConfigStore(userData).load()).sidebarWidth).toBe(480);
+
+    // A failed update rejects for its caller without blocking later updates
+    const failing = cfgStore.update(() => {
+      throw new Error('simulated config failure');
+    });
+    const afterFailure = cfgStore.update((c) => ({ ...c, theme: 'light' }));
+
+    await expect(failing).rejects.toThrow('simulated config failure');
+    await expect(afterFailure).resolves.toMatchObject({
+      theme: 'light',
+      volume: 0.4,
+      sidebarWidth: 480,
+      libraryPath: libraryDir,
+    });
+    expect(await new LocalConfigStore(userData).load()).toMatchObject({
+      theme: 'light',
+      volume: 0.4,
+      sidebarWidth: 480,
+      libraryPath: libraryDir,
+    });
+  });
+
   it('reads PDF byte ranges accurately and reports missing PDF files cleanly', async () => {
     const pdf = path.join(fixturesDir, 'RangeTest.pdf');
     await createSamplePdf(pdf, 5, 'range-test');
