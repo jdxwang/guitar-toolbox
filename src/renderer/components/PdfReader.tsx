@@ -273,20 +273,48 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const pdfDoc = pdfLoad.docId === documentId ? pdfLoad.pdfDoc : null;
   const loadError = pdfLoad.docId === documentId ? pdfLoad.error : null;
 
-  // Measure viewport stage
+  // Measure viewport stage (apply first measurement immediately, debounce resizes)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const update = () => {
+    let hasMeasured = false;
+    let resizeTimer: number | null = null;
+
+    const applySize = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        setStageSize({ width: Math.floor(rect.width), height: Math.floor(rect.height) });
+      const nextWidth = Math.floor(rect.width);
+      const nextHeight = Math.floor(rect.height);
+      if (nextWidth > 0 && nextHeight > 0) {
+        hasMeasured = true;
+        setStageSize((prev) =>
+          prev.width === nextWidth && prev.height === nextHeight
+            ? prev
+            : { width: nextWidth, height: nextHeight }
+        );
       }
     };
-    update();
-    const observer = new ResizeObserver(update);
+
+    applySize();
+    const observer = new ResizeObserver(() => {
+      if (!hasMeasured) {
+        applySize();
+        return;
+      }
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        applySize();
+      }, 150);
+    });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      observer.disconnect();
+    };
   }, []);
 
   // Load persisted view state for this song (component is keyed by song.id)

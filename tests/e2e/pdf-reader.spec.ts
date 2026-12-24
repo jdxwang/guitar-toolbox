@@ -232,3 +232,109 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Dragging the sidebar in Fit Width view bounds PDF renders and sizes the final canvas to the stage', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-pdf-drag-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const libraryDir = path.join(tmpRoot, 'Library');
+  const pdfPath = path.join(tmpRoot, 'FitWidth6.pdf');
+  await createSongbookPdf(pdfPath, 6);
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: userData,
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await api.createSong({
+        title: 'Fit Width Song',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 6 },
+        ],
+        capo: 0,
+        sections: [],
+        notes: '',
+      });
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+
+    await page.getByTestId('song-list').getByText('Fit Width Song').click();
+    await expect(page.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
+    await page.getByRole('button', { name: 'Fit Width', exact: true }).click();
+    await expect(page.getByTestId('pdf-fitwidth-stack').locator('.pdf-fitwidth-page')).toHaveCount(
+      6
+    );
+
+    // Scroll through pages 1..5 so several FitWidthPageSlot instances become active
+    for (const p of [2, 3, 4, 5]) {
+      await page.getByTestId(`pdf-canvas-page-${p}`).scrollIntoViewIfNeeded();
+      await expect
+        .poll(() =>
+          page.getByTestId(`pdf-canvas-page-${p}`).evaluate((el) => (el as HTMLCanvasElement).width)
+        )
+        .toBeGreaterThan(0);
+    }
+
+    // Count offscreen canvas creations (each renderPageToOffscreenCanvas creates one)
+    await page.evaluate(() => {
+      const w = window as unknown as { __pdfCanvasCreates: number };
+      w.__pdfCanvasCreates = 0;
+      const origCreate = document.createElement.bind(document);
+      document.createElement = ((tagName: string, options?: ElementCreationOptions) => {
+        if (tagName.toLowerCase() === 'canvas') {
+          w.__pdfCanvasCreates += 1;
+        }
+        return origCreate(tagName, options);
+      }) as typeof document.createElement;
+    });
+
+    const handle = page.getByRole('separator', { name: 'Resize library' });
+    const box = (await handle.boundingBox())!;
+    const startX = box.x + box.width / 2;
+    const startY = box.y + box.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 180, startY, { steps: 25 });
+    await page.mouse.up();
+
+    // Final canvas width must fit the new stage width (containerWidth - 32)
+    const stageWidth = await page.locator('.pdf-stage').evaluate((el) => Math.floor(el.getBoundingClientRect().width));
+    const expectedCanvasWidth = Math.max(120, stageWidth - 32);
+    await expect
+      .poll(async () => {
+        const canvasBox = await page.getByTestId('pdf-canvas-page-5').boundingBox();
+        return canvasBox ? Math.abs(canvasBox.width - expectedCanvasWidth) : 9999;
+      })
+      .toBeLessThanOrEqual(4);
+
+    // Give any straggler debounced work a moment to settle
+    await page.waitForTimeout(300);
+
+    const renderStarts = await page.evaluate(
+      () => (window as unknown as { __pdfCanvasCreates: number }).__pdfCanvasCreates
+    );
+    // 6 pages at most once or twice (bounded), far below 25 steps * 5+ pages = 125+
+    expect(renderStarts).toBeGreaterThan(0);
+    expect(renderStarts).toBeLessThanOrEqual(18);
+  } finally {
+    await app.close().catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

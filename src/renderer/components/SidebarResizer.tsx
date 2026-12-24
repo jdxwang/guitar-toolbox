@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
@@ -26,6 +26,19 @@ export const SidebarResizer: React.FC<SidebarResizerProps> = ({ width, onChange,
     width: number;
     changed: boolean;
   } | null>(null);
+  const onSaveRef = useRef(onSave);
+
+  useEffect(() => {
+    onSaveRef.current = onSave;
+  }, [onSave]);
+
+  useEffect(() => {
+    return () => {
+      const drag = dragRef.current;
+      dragRef.current = null;
+      if (drag?.changed) onSaveRef.current(drag.width);
+    };
+  }, []);
 
   return (
     <div
