@@ -21,6 +21,7 @@ import {
   type SongViewState,
 } from '../../core/pdfReader';
 import type { CustomTuning, DocumentRecord, SongRecord } from '../../core/schemas';
+import { isTextEntryTarget } from '../lib/keyboard';
 import { openLibraryPdf, type PdfErrorKind } from '../lib/pdfLoader';
 
 interface PdfReaderProps {
@@ -44,13 +45,6 @@ interface PdfReaderProps {
 
 const MAX_CACHE_ENTRIES = 10;
 const TWO_PAGE_GAP_PX = 16;
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return target.isContentEditable;
-}
 
 function getDpr(): number {
   return Math.min(3, Math.max(1, window.devicePixelRatio || 1));
@@ -463,8 +457,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // Keyboard shortcuts: Right/PageDown (next), Left/PageUp (prev)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shortcutsDisabled || isTypingTarget(e.target)) return;
-      if (window.document.querySelector(':popover-open')) return;
+      if (shortcutsDisabled || isTextEntryTarget(e.target)) return;
+      if (window.document.querySelector('dialog[open], :popover-open')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {
         e.preventDefault();
@@ -474,8 +468,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         navigate(-1);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [shortcutsDisabled, navigate]);
 
   const getPageDims = useCallback(
