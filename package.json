@@ -1,6 +1,6 @@
 {
   "name": "guitar-toolbox",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Personal desktop guitar practice app with PDF reader, metronome, practice tracker, and fretboard",
   "private": true,
   "main": "dist/main/index.js",
