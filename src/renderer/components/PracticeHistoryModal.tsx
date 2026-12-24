@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { SavePracticeRecordInput, UpdatePracticeRecordInput } from '../../core/ipc';
 import { clampBpm } from '../../core/metronome';
 import {
@@ -41,6 +41,22 @@ interface RecordFormState {
   cleanText: string;
   sloppyText: string;
   comment: string;
+}
+
+function areRecordFormsEqual(a: RecordFormState, b: RecordFormState): boolean {
+  return (
+    a.mode === b.mode &&
+    a.activityType === b.activityType &&
+    a.songId === b.songId &&
+    a.sectionId === b.sectionId &&
+    a.exerciseName === b.exerciseName &&
+    a.localDate === b.localDate &&
+    a.durationText === b.durationText &&
+    a.perfectText === b.perfectText &&
+    a.cleanText === b.cleanText &&
+    a.sloppyText === b.sloppyText &&
+    a.comment === b.comment
+  );
 }
 
 function parseOptionalBpm(text: string): number | null {
@@ -231,9 +247,37 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
   );
 
   const [formState, setFormState] = useState<RecordFormState | null>(null);
+  const [initialFormState, setInitialFormState] = useState<RecordFormState | null>(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<
+    'close-form' | 'close-modal' | null
+  >(null);
+  const keepEditingBtnRef = useRef<HTMLButtonElement>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isFormDirty = Boolean(
+    formState && initialFormState && !areRecordFormsEqual(formState, initialFormState)
+  );
+
+  const handleRequestCloseForm = () => {
+    if (saving) return;
+    if (isFormDirty) {
+      setPendingDiscardAction('close-form');
+    } else {
+      setFormState(null);
+      setInitialFormState(null);
+    }
+  };
+
+  const handleRequestCloseModal = () => {
+    if (saving) return;
+    if (isFormDirty) {
+      setPendingDiscardAction('close-modal');
+    } else {
+      onClose();
+    }
+  };
 
   const periodTotals = useMemo(() => computePeriodTotals(records), [records]);
 
@@ -261,7 +305,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
     setError(null);
     setActiveTab('history');
     const firstSong = songs.find((s) => !s.archived) ?? songs[0];
-    setFormState({
+    const nextForm: RecordFormState = {
       mode: 'create',
       activityType: firstSong ? 'song' : 'exercise',
       songId: firstSong?.id ?? '',
@@ -273,12 +317,14 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       cleanText: '',
       sloppyText: '',
       comment: '',
-    });
+    };
+    setFormState(nextForm);
+    setInitialFormState(nextForm);
   };
 
   const openEditForm = (rec: PracticeRecord) => {
     setError(null);
-    setFormState({
+    const nextForm: RecordFormState = {
       mode: 'edit',
       editingRecord: rec,
       activityType: rec.activity.type,
@@ -291,7 +337,9 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       cleanText: rec.bestTempos.clean !== null ? String(rec.bestTempos.clean) : '',
       sloppyText: rec.bestTempos.sloppy !== null ? String(rec.bestTempos.sloppy) : '',
       comment: rec.comment,
-    });
+    };
+    setFormState(nextForm);
+    setInitialFormState(nextForm);
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
@@ -360,6 +408,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
         });
       }
       setFormState(null);
+      setInitialFormState(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save practice record.');
     } finally {
@@ -386,58 +435,62 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       : null;
 
   return (
-    <Modal
-      title="Progress & History"
-      ariaLabel="Practice progress and history"
-      size="lg"
-      dismissable={true}
-      onRequestClose={() => {
-        if (!saving) onClose();
-      }}
-      returnFocusRef={returnFocusRef}
-      testId="practice-history-modal"
-      headerTitleExtra={
-        <div className="segmented" role="tablist" aria-label="Progress views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'history'}
-            className={`btn btn-sm ${activeTab === 'history' ? 'btn-active' : ''}`}
-            data-testid="progress-tab-history"
-            onClick={() => setActiveTab('history')}
-          >
-            History ({records.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'progress'}
-            className={`btn btn-sm ${activeTab === 'progress' ? 'btn-active' : ''}`}
-            data-testid="progress-tab-songs"
-            onClick={() => setActiveTab('progress')}
-          >
-            Song Progress
-          </button>
-        </div>
-      }
-      headerExtra={
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={isReadOnly}
-            onClick={openManualForm}
-          >
-            + Manual Entry
-          </button>
-          <button type="button" className="btn btn-sm" onClick={onClose} disabled={saving}>
-            Close
-          </button>
-        </div>
-      }
-      bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-    >
-      {/* This week (Mon start) & This month totals */}
+    <>
+      <Modal
+        title="Progress & History"
+        ariaLabel="Practice progress and history"
+        size="lg"
+        dismissable={true}
+        onRequestClose={handleRequestCloseModal}
+        returnFocusRef={returnFocusRef}
+        testId="practice-history-modal"
+        headerTitleExtra={
+          <div className="segmented" role="tablist" aria-label="Progress views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'history'}
+              className={`btn btn-sm ${activeTab === 'history' ? 'btn-active' : ''}`}
+              data-testid="progress-tab-history"
+              onClick={() => setActiveTab('history')}
+            >
+              History ({records.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'progress'}
+              className={`btn btn-sm ${activeTab === 'progress' ? 'btn-active' : ''}`}
+              data-testid="progress-tab-songs"
+              onClick={() => setActiveTab('progress')}
+            >
+              Song Progress
+            </button>
+          </div>
+        }
+        headerExtra={
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={isReadOnly}
+              onClick={openManualForm}
+            >
+              + Manual Entry
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={handleRequestCloseModal}
+              disabled={saving}
+            >
+              Close
+            </button>
+          </div>
+        }
+        bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      >
+        {/* This week (Mon start) & This month totals */}
           <div className="progress-summary-strip">
             <div className="progress-stat-card">
               <div className="detail-label">This Week (Mon)</div>
@@ -536,7 +589,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      onClick={() => setFormState(null)}
+                      onClick={handleRequestCloseForm}
                     >
                       Cancel
                     </button>
@@ -958,6 +1011,49 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
               )}
             </div>
           )}
-    </Modal>
+      </Modal>
+
+      {pendingDiscardAction && (
+        <Modal
+          title="Discard changes?"
+          ariaLabel="Discard changes"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setPendingDiscardAction(null)}
+          initialFocusRef={keepEditingBtnRef}
+          testId="discard-changes-modal"
+          footer={
+            <>
+              <button
+                ref={keepEditingBtnRef}
+                type="button"
+                className="btn"
+                onClick={() => setPendingDiscardAction(null)}
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const action = pendingDiscardAction;
+                  setPendingDiscardAction(null);
+                  if (action === 'close-modal') {
+                    onClose();
+                  } else {
+                    setFormState(null);
+                    setInitialFormState(null);
+                  }
+                }}
+              >
+                Discard
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>You have unsaved changes. Discard them?</p>
+        </Modal>
+      )}
+    </>
   );
 };
