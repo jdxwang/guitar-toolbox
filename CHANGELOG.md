@@ -4,12 +4,21 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
 ### Changed
 
-- **Keyboard shortcuts:** `Space`, `↑`/`↓`, `←`/`→`, `L`, `F` and `T` now always take precedence outside text fields, so focused dropdowns, checkboxes, sliders and buttons in the main window no longer hijack shortcuts or create accidental section switches.
-- **Dialogs:** all dialogs now use native modal `<dialog>` behaviour—`Tab` stays inside the open dialog, `Escape` closes dismissable dialogs (while Save Session and Recover Session still require an explicit save or discard choice), destructive confirmations focus Cancel first, and focus returns to the triggering control on close.
-- **Unsaved edits:** closing the Song Editor or History (or cancelling an open History entry form) via Cancel, Close or `Escape` now asks before discarding unsaved changes.
-- **Custom tunings and metronome presets:** deleting a custom tuning used by any song (including archived songs) is now blocked with a list of those songs. Deleting an unused custom tuning (renamed from "Del Tuning" to "Delete tuning") or a metronome preset now asks for confirmation. Songs referencing a missing custom tuning now show "Missing tuning" in Song Info and the Song Editor so it can be replaced.
+- **Keyboard shortcuts:** `Space`, the arrow keys, `L`, `F` and `T` now work wherever you last clicked, except in text fields, dialogs and open menus. To press a focused button in the main window, use `Enter`. `Space` always starts or stops the metronome.
+- **Dialogs:** `Esc` now closes dialogs, except when saving or recovering a practice session, where you choose to save or discard.
+- **Custom tunings:** a tuning can't be deleted while songs use it, including archived songs. The app lists the songs to change first.
+- **Deleting:** unused tunings and metronome presets now ask for confirmation. "Del Tuning" is now "Delete tuning".
+
+### Fixed
+
+- Pressing `↑` or `↓` after choosing a section changed the section instead of the tempo. With the timer running, this could add a practice record for the wrong section.
+- Closing the song editor or History lost unsaved changes without warning. The app now asks first.
+- `Tab` could move to controls behind an open dialog, and closing a dialog lost your place. Focus now stays in the dialog, then returns to where you were.
+- Songs whose custom tuning had been deleted showed an internal ID. They now show "Missing tuning", and you can choose another in the song editor.
 
 ## [0.3.0] - 2026-12-24
 
