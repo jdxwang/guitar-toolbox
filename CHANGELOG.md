@@ -16,6 +16,7 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 - **Adding songs:** one + button replaces Import PDF and + Song in the library.
 - **Hiding the library:** the button is now an icon at the top left. `L` still works.
+- **Selected song:** shown with a darker tint instead of an outline.
 - The reader's toolbar buttons wrap onto another line when space is tight.
 
 ### Fixed
