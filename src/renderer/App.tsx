@@ -1185,6 +1185,12 @@ export const App: React.FC = () => {
     </button>
   );
 
+  const addSongIcon = (
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" aria-hidden>
+      <path d="M7 2.5v9M2.5 7h9" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  );
+
   return (
     <div className="app-shell">
       <div className="app-workspace">
@@ -1203,7 +1209,7 @@ export const App: React.FC = () => {
                     disabled={isReadOnly}
                     onClick={() => void handleImportPdf()}
                   >
-                    +
+                    {addSongIcon}
                   </button>
                 ) : (
                   <ActionMenu
@@ -1223,7 +1229,7 @@ export const App: React.FC = () => {
                       },
                     ]}
                   >
-                    +
+                    {addSongIcon}
                   </ActionMenu>
                 )}
               </div>
