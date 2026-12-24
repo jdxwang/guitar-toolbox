@@ -1451,6 +1451,9 @@ textarea {
 }
 
 .mp-subdivision-row {
+  /* One 1fr column: the row minus its padding (2 × 3px) and gaps (4 × 2px) */
+  --mp-sub-col: calc((100% - 14px) / 5.35);
+  position: relative;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.35fr);
   gap: 2px;
@@ -1459,7 +1462,31 @@ textarea {
   background: var(--surface-alt);
 }
 
+/* The selected tile. It sits behind the buttons and slides to the pressed one. */
+.mp-sub-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: calc(3px + var(--mp-sub-index) * (var(--mp-sub-col) + 2px));
+  width: var(--mp-sub-col);
+  border-radius: 7px;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(31, 41, 55, 0.2);
+  transition: left 0.2s ease, width 0.2s ease;
+}
+
+.mp-sub-thumb.is-wide {
+  width: calc(var(--mp-sub-col) * 1.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-sub-thumb {
+    transition: none;
+  }
+}
+
 .mp-sub-btn {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1474,6 +1501,7 @@ textarea {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  transition: color 0.2s ease;
 }
 
 .mp-sub-btn:hover {
@@ -1481,13 +1509,11 @@ textarea {
 }
 
 .mp-sub-btn.is-active {
-  background: var(--surface);
   color: var(--accent-hover);
-  box-shadow: 0 1px 3px rgba(31, 41, 55, 0.2);
 }
 
 /* In dark, --surface is darker than the track, so the selected tile needs a lighter fill */
-[data-theme='dark'] .mp-sub-btn.is-active {
+[data-theme='dark'] .mp-sub-thumb {
   background: var(--border);
 }
 

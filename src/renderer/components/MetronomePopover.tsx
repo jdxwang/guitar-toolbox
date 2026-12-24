@@ -623,6 +623,15 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                 <span className="mp-note">{currentSubdivision.note}</span>
               </div>
               <div className="mp-subdivision-row" role="group" aria-label="Subdivision">
+                <span
+                  className={`mp-sub-thumb ${currentSubdivision.value === 'swing' ? 'is-wide' : ''}`}
+                  style={
+                    {
+                      '--mp-sub-index': SUBDIVISION_OPTIONS.indexOf(currentSubdivision),
+                    } as React.CSSProperties
+                  }
+                  aria-hidden="true"
+                />
                 {SUBDIVISION_OPTIONS.map((opt) => {
                   const pressed = config.subdivision === opt.value;
                   return (
