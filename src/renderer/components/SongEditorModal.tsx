@@ -30,6 +30,57 @@ interface EditableSection {
   targetBpm: string;
 }
 
+interface SongFormSnapshot {
+  documentId: string;
+  startPage: number;
+  endPage: number;
+  title: string;
+  artist: string;
+  tonic: string;
+  scaleId: string;
+  tuningId: string;
+  capo: number;
+  targetBpm: string;
+  tsBeats: string;
+  tsUnit: TimeSignatureUnit;
+  sections: EditableSection[];
+  notes: string;
+}
+
+function areSongFormSnapshotsEqual(a: SongFormSnapshot, b: SongFormSnapshot): boolean {
+  if (
+    a.documentId !== b.documentId ||
+    a.startPage !== b.startPage ||
+    a.endPage !== b.endPage ||
+    a.title !== b.title ||
+    a.artist !== b.artist ||
+    a.tonic !== b.tonic ||
+    (a.tonic !== '' && a.scaleId !== b.scaleId) ||
+    a.tuningId !== b.tuningId ||
+    a.capo !== b.capo ||
+    a.targetBpm !== b.targetBpm ||
+    a.tsBeats !== b.tsBeats ||
+    (a.tsBeats.trim() !== '' && a.tsUnit !== b.tsUnit) ||
+    a.notes !== b.notes ||
+    a.sections.length !== b.sections.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.sections.length; i += 1) {
+    const sa = a.sections[i]!;
+    const sb = b.sections[i]!;
+    if (
+      sa.id !== sb.id ||
+      sa.name !== sb.name ||
+      sa.page !== sb.page ||
+      sa.targetBpm !== sb.targetBpm
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function makeUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -88,7 +139,77 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const keepEditingBtnRef = useRef<HTMLButtonElement>(null);
+
+  const [initialSnapshot, setInitialSnapshot] = useState<SongFormSnapshot>(() => ({
+    documentId: defaultDocId,
+    startPage: initialSong?.attachments[0]?.startPage ?? 1,
+    endPage: initialSong?.attachments[0]?.endPage ?? initialDoc?.pageCount ?? 1,
+    title: initialSong?.title ?? '',
+    artist: initialSong?.artist ?? '',
+    tonic: initialSong?.key?.tonic ?? '',
+    scaleId: initialSong?.key?.scaleId ?? 'major',
+    tuningId: initialSong?.tuningId ?? '',
+    capo: initialSong?.capo ?? 0,
+    targetBpm: initialSong?.targetBpm != null ? String(initialSong.targetBpm) : '',
+    tsBeats: initialSong?.timeSignature ? String(initialSong.timeSignature.beats) : '',
+    tsUnit: initialSong?.timeSignature?.unit ?? 4,
+    sections: (initialSong?.sections ?? []).map((s) => ({
+      id: s.id,
+      name: s.name,
+      page: s.page != null ? String(s.page) : '',
+      targetBpm: s.targetBpm != null ? String(s.targetBpm) : '',
+    })),
+    notes: initialSong?.notes ?? '',
+  }));
+
+  const isDirty = useMemo(
+    () =>
+      !areSongFormSnapshotsEqual(initialSnapshot, {
+        documentId,
+        startPage,
+        endPage,
+        title,
+        artist,
+        tonic,
+        scaleId,
+        tuningId,
+        capo,
+        targetBpm,
+        tsBeats,
+        tsUnit,
+        sections,
+        notes,
+      }),
+    [
+      initialSnapshot,
+      documentId,
+      startPage,
+      endPage,
+      title,
+      artist,
+      tonic,
+      scaleId,
+      tuningId,
+      capo,
+      targetBpm,
+      tsBeats,
+      tsUnit,
+      sections,
+      notes,
+    ]
+  );
+
+  const handleRequestClose = () => {
+    if (saving) return;
+    if (isDirty) {
+      setConfirmDiscard(true);
+    } else {
+      onClose();
+    }
+  };
 
   const selectedDoc = useMemo(
     () => documents.find((d) => d.id === documentId) ?? null,
@@ -241,10 +362,11 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
         await onSaveCreate(payload, addAnother);
         if (addAnother && selectedDoc) {
           const nextStart = Math.min(endPage + 1, selectedDoc.pageCount);
+          const nextEnd = selectedDoc.pageCount;
           setTitle('');
           setArtist('');
           setStartPage(nextStart);
-          setEndPage(selectedDoc.pageCount);
+          setEndPage(nextEnd);
           setTonic('');
           setTuningId('');
           setCapo(0);
@@ -252,6 +374,22 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
           setTsBeats('');
           setSections([]);
           setNotes('');
+          setInitialSnapshot({
+            documentId: selectedDoc.id,
+            startPage: nextStart,
+            endPage: nextEnd,
+            title: '',
+            artist: '',
+            tonic: '',
+            scaleId,
+            tuningId: '',
+            capo: 0,
+            targetBpm: '',
+            tsBeats: '',
+            tsUnit,
+            sections: [],
+            notes: '',
+          });
         }
       } else if (initialSong) {
         await onSaveEdit({
@@ -268,50 +406,49 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   };
 
   return (
-    <Modal
-      title={mode === 'create' ? 'Add Song' : 'Edit Song'}
-      ariaLabel={mode === 'create' ? 'Add Song' : 'Edit Song'}
-      dismissable={true}
-      onRequestClose={() => {
-        if (!saving) onClose();
-      }}
-      initialFocusRef={titleInputRef}
-      headerExtra={
-        <button type="button" className="btn btn-sm" onClick={onClose} disabled={saving}>
-          Close
-        </button>
-      }
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose} disabled={saving}>
-            Cancel
+    <>
+      <Modal
+        title={mode === 'create' ? 'Add Song' : 'Edit Song'}
+        ariaLabel={mode === 'create' ? 'Add Song' : 'Edit Song'}
+        dismissable={true}
+        onRequestClose={handleRequestClose}
+        initialFocusRef={titleInputRef}
+        headerExtra={
+          <button type="button" className="btn btn-sm" onClick={handleRequestClose} disabled={saving}>
+            Close
           </button>
-          {mode === 'create' && selectedDoc && selectedDoc.pageCount > 1 && (
+        }
+        footer={
+          <>
+            <button type="button" className="btn" onClick={handleRequestClose} disabled={saving}>
+              Cancel
+            </button>
+            {mode === 'create' && selectedDoc && selectedDoc.pageCount > 1 && (
+              <button
+                type="button"
+                className="btn"
+                disabled={saving}
+                onClick={() => void handleSubmit(true)}
+              >
+                Save &amp; Add Another
+              </button>
+            )}
             <button
               type="button"
-              className="btn"
+              className="btn btn-primary"
               disabled={saving}
-              onClick={() => void handleSubmit(true)}
+              onClick={() => void handleSubmit(false)}
             >
-              Save &amp; Add Another
+              {saving ? 'Saving…' : 'Save Song'}
             </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={saving}
-            onClick={() => void handleSubmit(false)}
-          >
-            {saving ? 'Saving…' : 'Save Song'}
-          </button>
-        </>
-      }
-    >
-      {error && (
-        <div className="banner" role="alert">
-          {error}
-        </div>
-      )}
+          </>
+        }
+      >
+        {error && (
+          <div className="banner" role="alert">
+            {error}
+          </div>
+        )}
 
           <div className="form-row">
             <div className="form-field">
@@ -589,6 +726,36 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
               placeholder="Practice reminders, tone settings, etc."
             />
           </div>
-    </Modal>
+      </Modal>
+
+      {confirmDiscard && (
+        <Modal
+          title="Discard changes?"
+          ariaLabel="Discard changes"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setConfirmDiscard(false)}
+          initialFocusRef={keepEditingBtnRef}
+          testId="discard-changes-modal"
+          footer={
+            <>
+              <button
+                ref={keepEditingBtnRef}
+                type="button"
+                className="btn"
+                onClick={() => setConfirmDiscard(false)}
+              >
+                Keep Editing
+              </button>
+              <button type="button" className="btn btn-danger" onClick={onClose}>
+                Discard
+              </button>
+            </>
+          }
+        >
+          <p style={{ margin: 0 }}>You have unsaved changes. Discard them?</p>
+        </Modal>
+      )}
+    </>
   );
 };
