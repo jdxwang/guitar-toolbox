@@ -174,7 +174,7 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
     await expect(mainBpmInput).toHaveValue(originalMainBpm);
 
     await page.getByTestId('metronome-settings-toggle').click();
-    await page.getByLabel('Speed Trainer').check();
+    await page.getByRole('switch', { name: 'Speed trainer' }).click();
 
     const startInput = page.getByLabel('Trainer start BPM');
     await startInput.click();

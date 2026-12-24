@@ -121,13 +121,19 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
     await page2.getByRole('button', { name: /Compound Song/ }).click();
     await expect(page2.getByTestId('page-indicator')).toHaveText('Page 1 of 4');
     await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('96');
-    await expect(page2.getByTestId('metronome-settings-toggle')).toContainText('6/8');
+    await expect(page2.getByTestId('metronome-timesig')).toHaveAttribute(
+      'aria-label',
+      'Time signature 6/8'
+    );
 
     // 2. Opening History Song loads last practised tempo=84 (not target 120) and 3/4
     await page2.getByRole('button', { name: /History Song/ }).click();
     await expect(page2.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
     await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('84');
-    await expect(page2.getByTestId('metronome-settings-toggle')).toContainText('3/4');
+    await expect(page2.getByTestId('metronome-timesig')).toHaveAttribute(
+      'aria-label',
+      'Time signature 3/4'
+    );
 
     // 3. Keyboard shortcuts work while reading PDF: Up (+1), Shift+Up (+5), Down (-1), Shift+Down (-5), Space (start/stop)
     // Click on the PDF stage so focus is on the reader
@@ -178,11 +184,17 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     await page2.getByTestId('metronome-beat-unit').selectOption('dotted-quarter');
     await expect(page2.locator('.metronome-beats .beat-dot')).toHaveCount(2);
-    await expect(page2.getByTestId('metronome-settings-toggle')).toContainText('6/8 ♩.');
+    await expect(page2.getByTestId('metronome-timesig')).toHaveAttribute(
+      'aria-label',
+      'Time signature 6/8, dotted quarter beat'
+    );
+    await expect(page2.getByTestId('metronome-timesig')).not.toContainText('♩.');
 
-    // Save a named preset in shared settings.json
-    await page2.getByLabel('New preset name').fill('Blues Shuffle 6/8');
-    await page2.getByRole('button', { name: 'Save', exact: true }).click();
+    // Save, load, rename, and delete a preset in shared settings.json
+    const popover = page2.getByTestId('metronome-settings-panel');
+    await popover.getByRole('button', { name: 'Save…' }).click();
+    await popover.getByLabel('New preset name').fill('Blues Shuffle 6/8');
+    await popover.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page2.getByTestId('metronome-preset-select')).toContainText('Blues Shuffle 6/8');
 
     // Verify settings.json on disk contains the preset
@@ -190,13 +202,289 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
     expect(settingsRaw.metronomePresets).toHaveLength(1);
     expect(settingsRaw.metronomePresets[0].name).toBe('Blues Shuffle 6/8');
     expect(settingsRaw.metronomePresets[0].beatUnit).toBe('dotted-quarter');
+
+    // Load, rename, and delete the preset via the ⋯ menu
+    const presetId = settingsRaw.metronomePresets[0].id as string;
+    await page2.getByLabel('Beats per bar').selectOption('4');
+    await page2.getByTestId('metronome-preset-select').selectOption(presetId);
+    await expect(page2.getByTestId('metronome-timesig')).toHaveAttribute(
+      'aria-label',
+      'Time signature 6/8, dotted quarter beat'
+    );
+
+    await popover.getByRole('button', { name: 'Preset actions' }).click();
+    await popover.getByRole('button', { name: 'Rename' }).click();
+    await popover.getByLabel('Rename preset').fill('Renamed 6/8');
+    await popover.getByLabel('Rename preset').press('Enter');
+    await expect(page2.getByTestId('metronome-preset-select')).toContainText('Renamed 6/8');
+
+    await popover.getByRole('button', { name: 'Preset actions' }).click();
+    await popover.getByRole('button', { name: 'Delete' }).click();
+    await expect(page2.getByTestId('metronome-preset-select')).toContainText('No presets saved');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
 
-test('Bottom bar fits at the minimum window size with 4, 8 and 16 beats', async () => {
+test('Metronome popover: beats, keyboard Space/Enter, closing, playback, scrolling, and read-only presets', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-metronome-popover-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const libraryDir = path.join(tmpRoot, 'Library');
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: userData,
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+
+    // Before opening a library (read-only / no writable library), preset controls are disabled with explanation
+    await page.getByTestId('metronome-settings-toggle').click();
+    const popover = page.getByTestId('metronome-settings-panel');
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('metronome-preset-select')).toBeDisabled();
+    await expect(popover.getByRole('button', { name: 'Save…' })).toBeDisabled();
+    await expect(page.getByTestId('metronome-presets-readonly')).toBeVisible();
+    await page.getByTestId('metronome-settings-toggle').click();
+    await expect(popover).not.toBeVisible();
+
+    // Create writable library
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    // Open popover and test beat cycling (accent -> normal -> off) synced immediately with bottom bar, including during playback
+    await page.getByTestId('metronome-settings-toggle').click();
+    await expect(popover).toBeVisible();
+
+    const beat2Btn = popover.locator('.mp-beat-btn').nth(1);
+    const barDot2 = page.locator('.metronome-beats .beat-dot').nth(1);
+    await expect(beat2Btn).toHaveAttribute('aria-label', 'Beat 2, normal');
+    await expect(barDot2).toHaveAttribute('data-beat-state', 'normal');
+
+    await beat2Btn.click();
+    await expect(beat2Btn).toHaveAttribute('aria-label', 'Beat 2, accent');
+    await expect(barDot2).toHaveAttribute('data-beat-state', 'accent');
+
+    await beat2Btn.click();
+    await expect(beat2Btn).toHaveAttribute('aria-label', 'Beat 2, off');
+    await expect(barDot2).toHaveAttribute('data-beat-state', 'off');
+
+    // Space with a beat button focused plays/stops and does NOT change the beat; Enter changes it
+    await beat2Btn.focus();
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(beat2Btn).toHaveAttribute('aria-label', 'Beat 2, off');
+
+    await page.keyboard.press('Enter');
+    await expect(beat2Btn).toHaveAttribute('aria-label', 'Beat 2, normal');
+    await expect(barDot2).toHaveAttribute('data-beat-state', 'normal');
+
+    // Clicking a beat circle directly in the bottom bar cycles its state during playback
+    await barDot2.click();
+    await expect(barDot2).toHaveAttribute('data-beat-state', 'accent');
+    await expect(beat2Btn).toHaveAttribute('aria-label', 'Beat 2, accent');
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(popover).toBeVisible();
+
+    // Changing settings during playback does not stop playback, and Play/+ keep popover open
+    await popover.getByRole('button', { name: 'Shuffle' }).click();
+    await expect(popover.getByRole('button', { name: 'Shuffle' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await page.getByLabel('Increase tempo').click();
+    await expect(popover).toBeVisible();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+    // Stop playback via Play button -> popover stays open
+    await page.getByTestId('metronome-toggle').click();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
+    await expect(popover).toBeVisible();
+
+    // Regression: clicking a bottom bar circle while 4/4 plays after loading a 24-beat preset
+    // must preserve beats 5-24 instead of truncating config.accents to 4 entries.
+    await page.getByTestId('metronome-bpm-input').fill('20');
+    await page.getByTestId('metronome-bpm-input').press('Enter');
+    await popover.getByLabel('Beats per bar').selectOption('24');
+    // Set beat 6 (index 5) and beat 24 (index 23) to off (normal -> accent -> off)
+    const beat6Btn = popover.locator('.mp-beat-btn').nth(5);
+    const beat24Btn = popover.locator('.mp-beat-btn').nth(23);
+    await beat6Btn.click();
+    await beat6Btn.click();
+    await expect(beat6Btn).toHaveAttribute('aria-label', 'Beat 6, off');
+    await beat24Btn.click();
+    await beat24Btn.click();
+    await expect(beat24Btn).toHaveAttribute('aria-label', 'Beat 24, off');
+
+    await popover.getByRole('button', { name: 'Save…' }).click();
+    await popover.getByLabel('New preset name').fill('24 Beat Pattern');
+    await popover.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('metronome-preset-select')).toContainText('24 Beat Pattern');
+    const saved24Settings = JSON.parse(
+      await fs.readFile(path.join(libraryDir, 'settings.json'), 'utf8')
+    );
+    const preset24Id = saved24Settings.metronomePresets.find(
+      (p: { name: string }) => p.name === '24 Beat Pattern'
+    ).id as string;
+
+    // Switch back to 4/4 and start playing at 20 BPM (bar 1 lasts 12 seconds)
+    await popover.getByLabel('Beats per bar').selectOption('4');
+    await expect(page.locator('.metronome-beats .beat-dot')).toHaveCount(4);
+    await page.getByTestId('metronome-toggle').click();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+    // Load the 24-beat preset mid-bar while 4/4 is still playing in the bottom bar
+    await page.getByTestId('metronome-preset-select').selectOption(preset24Id);
+    await expect(page.locator('.metronome-beats .beat-dot')).toHaveCount(4);
+    await expect(beat6Btn).toHaveAttribute('aria-label', 'Beat 6, off');
+    await expect(beat24Btn).toHaveAttribute('aria-label', 'Beat 24, off');
+
+    // Click beat 2 in the bottom bar before bar 2 starts
+    const barDot2BeforeNextBar = page.locator('.metronome-beats .beat-dot').nth(1);
+    const prevBeat2State = await barDot2BeforeNextBar.getAttribute('data-beat-state');
+    await barDot2BeforeNextBar.click();
+    await expect(barDot2BeforeNextBar).not.toHaveAttribute('data-beat-state', prevBeat2State!);
+
+    // Beats 6 and 24 must still be off, and saving a preset must keep all 24 states intact
+    await expect(beat6Btn).toHaveAttribute('aria-label', 'Beat 6, off');
+    await expect(beat24Btn).toHaveAttribute('aria-label', 'Beat 24, off');
+    await popover.getByRole('button', { name: 'Save…' }).click();
+    await popover.getByLabel('New preset name').fill('24 Beat Edited');
+    await popover.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.getByTestId('metronome-preset-select')).toContainText('24 Beat Edited');
+    const edited24Settings = JSON.parse(
+      await fs.readFile(path.join(libraryDir, 'settings.json'), 'utf8')
+    );
+    const edited24 = edited24Settings.metronomePresets.find(
+      (p: { name: string }) => p.name === '24 Beat Edited'
+    );
+    expect(edited24.accents).toHaveLength(24);
+    expect(edited24.accents[5]).toBe('silent');
+    expect(edited24.accents[23]).toBe('silent');
+
+    // Clean up presets and restore 4/4, stopped state for subsequent assertions
+    await page.getByTestId('metronome-toggle').click();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('metronome-preset-select').selectOption(edited24.id);
+    await popover.getByRole('button', { name: 'Preset actions' }).click();
+    await popover.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByTestId('metronome-preset-select')).not.toContainText('24 Beat Edited');
+    await page.getByTestId('metronome-preset-select').selectOption(preset24Id);
+    await popover.getByRole('button', { name: 'Preset actions' }).click();
+    await popover.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByTestId('metronome-preset-select')).toContainText('No presets saved');
+    await popover.getByLabel('Beats per bar').selectOption('4');
+
+    // Closing: close button, Escape, settings button
+    await popover.getByRole('button', { name: 'Close metronome settings' }).click();
+    await expect(popover).not.toBeVisible();
+
+    // Escape while naming with focus on another control cancels naming first, then closes on next Escape
+    await page.getByTestId('metronome-settings-toggle').click();
+    await expect(popover).toBeVisible();
+    await popover.getByRole('button', { name: 'Save…' }).click();
+    await popover.getByLabel('New preset name').fill('Draft Name');
+    await page.keyboard.press('Tab');
+    await expect(popover.getByRole('button', { name: 'Save', exact: true })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeVisible();
+    await expect(popover.getByRole('button', { name: 'Save…' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(popover).not.toBeVisible();
+
+    // Outside click with an unfinished number commits the number, closes, and lets the click do its normal job
+    await page.getByTestId('metronome-settings-toggle').click();
+    await popover.getByRole('switch', { name: 'Muted bars' }).click();
+    const playBarsInput = popover.getByLabel('Play bars');
+    await playBarsInput.click();
+    await playBarsInput.fill('3');
+    const searchInput = page.getByLabel('Search songs');
+    await searchInput.click();
+    await expect(popover).not.toBeVisible();
+    await expect(searchInput).toBeFocused();
+    await expect(page.getByTestId('metronome-muted-tag')).toHaveText('Mute 3:1');
+
+    // Outside click with a typed preset name AND a newly edited number saves the new number in the preset
+    await page.getByTestId('metronome-settings-toggle').click();
+    await popover.getByRole('button', { name: 'Save…' }).click();
+    await popover.getByLabel('New preset name').fill('Outside Saved');
+    const playBarsInput2 = popover.getByLabel('Play bars');
+    await playBarsInput2.click();
+    await playBarsInput2.fill('5');
+    await page.locator('.sidebar-title').click();
+    await expect(popover).not.toBeVisible();
+    await expect(page.getByTestId('metronome-muted-tag')).toHaveText('Mute 5:1');
+
+    await page.getByTestId('metronome-settings-toggle').click();
+    await expect(page.getByTestId('metronome-preset-select')).toContainText('Outside Saved');
+
+    // Outside click with a blank preset name discards it and closes
+    await popover.getByRole('button', { name: 'Save…' }).click();
+    await popover.getByLabel('New preset name').fill('   ');
+    await page.locator('.sidebar-title').click();
+    await expect(popover).not.toBeVisible();
+
+    const settingsRaw = JSON.parse(await fs.readFile(path.join(libraryDir, 'settings.json'), 'utf8'));
+    expect(settingsRaw.metronomePresets).toHaveLength(1);
+    expect(settingsRaw.metronomePresets[0].name).toBe('Outside Saved');
+    expect(settingsRaw.metronomePresets[0].mutedBars.playBars).toBe(5);
+
+    // Sound & count-in toggle draws its keyboard focus ring inside the clipped container
+    await page.getByTestId('metronome-settings-toggle').click();
+    const soundToggle = popover.getByTestId('metronome-sound-toggle');
+    await popover.getByLabel('Mute bars').focus();
+    await page.keyboard.press('Tab');
+    await expect(soundToggle).toBeFocused();
+    const soundOutline = await soundToggle.evaluate((el) => {
+      const style = window.getComputedStyle(el);
+      return {
+        style: style.outlineStyle,
+        width: Number.parseFloat(style.outlineWidth),
+        offset: Number.parseFloat(style.outlineOffset),
+      };
+    });
+    expect(soundOutline.style).not.toBe('none');
+    expect(soundOutline.width).toBeGreaterThan(0);
+    expect(soundOutline.offset).toBeLessThan(0);
+    await page.getByTestId('metronome-settings-toggle').click();
+    await expect(popover).not.toBeVisible();
+
+    // Fully expanded with 24 beats at 1024x680: header stays visible and volume slider is reachable by scrolling
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      win.unmaximize();
+      win.setSize(1024, 680);
+    });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(1024);
+
+    await page.getByTestId('metronome-settings-toggle').click();
+    await popover.getByLabel('Beats per bar').selectOption('24');
+    await popover.getByRole('switch', { name: 'Speed trainer' }).click();
+    await popover.getByTestId('metronome-sound-toggle').click();
+
+    const header = popover.locator('.mp-header');
+    const volumeSlider = popover.getByLabel('Metronome volume');
+    await volumeSlider.scrollIntoViewIfNeeded();
+    await expect(volumeSlider).toBeVisible();
+    await expect(header).toBeVisible();
+    const headerBox = await header.boundingBox();
+    const popoverBox = await popover.boundingBox();
+    expect(headerBox && popoverBox).toBeTruthy();
+    expect(headerBox!.y).toBeGreaterThanOrEqual(popoverBox!.y - 1);
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Bottom bar fits at the minimum window size with 1, 4, 6, 12, 16 and 24 beats and both tags', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-bottom-bar-'));
   const pdfPath = path.join(tmpRoot, 'Song.pdf');
   await createTestPdf(pdfPath, 2);
@@ -249,27 +537,52 @@ test('Bottom bar fits at the minimum window size with 4, 8 and 16 beats', async 
 
     const bar = page.locator('.bottom-bar');
     await page.getByTestId('metronome-settings-toggle').click();
-    for (const beats of [4, 8, 16]) {
-      await page.getByLabel('Beats per bar').selectOption(String(beats));
+    const popover = page.getByTestId('metronome-settings-panel');
+    // Enable both Muted bars and Speed trainer so both tags are visible
+    await popover.getByRole('switch', { name: 'Speed trainer' }).click();
+    await popover.getByRole('switch', { name: 'Muted bars' }).click();
+    await expect(page.getByTestId('metronome-muted-tag')).toBeVisible();
+    await expect(page.getByTestId('metronome-trainer-tag')).toBeVisible();
+
+    const initialPlayBox = await page.getByTestId('metronome-toggle').boundingBox();
+    const initialSettingsBox = await page.getByTestId('metronome-settings-toggle').boundingBox();
+    expect(initialPlayBox && initialSettingsBox).toBeTruthy();
+
+    for (const beats of [1, 4, 6, 12, 16, 24]) {
+      await popover.getByLabel('Beats per bar').selectOption(String(beats));
       await expect(page.locator('.metronome-beats .beat-dot')).toHaveCount(beats);
       const overflow = await bar.evaluate((el) => ({
         x: el.scrollWidth - el.clientWidth,
         y: el.scrollHeight - el.clientHeight,
       }));
       expect(overflow, `${beats} beats`).toEqual({ x: 0, y: 0 });
+
+      const playBox = await page.getByTestId('metronome-toggle').boundingBox();
+      const settingsBox = await page.getByTestId('metronome-settings-toggle').boundingBox();
+      expect(Math.abs(playBox!.x - initialPlayBox!.x), `${beats} beats play x`).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(settingsBox!.x - initialSettingsBox!.x),
+        `${beats} beats settings x`
+      ).toBeLessThanOrEqual(1);
     }
 
-    // Verify bottom bar layout: menu on left, metronome centered, fretboard + timer on right
+    // Close popover before checking gear menu
+    await page.getByTestId('metronome-settings-toggle').click();
+    await expect(popover).not.toBeVisible();
+
+    // Verify bottom bar layout: menu on left, tags don't overlap menu, metronome centered, fretboard + timer on right
     const barBox = await bar.boundingBox();
     const menuBox = await page.getByTestId('bottom-menu-toggle').boundingBox();
+    const tagsBox = await page.getByTestId('metronome-tags').boundingBox();
     const metronomeBox = await page.getByTestId('metronome-bar').boundingBox();
     const fretboardBox = await page.getByTestId('fretboard-toggle').boundingBox();
     const timerBox = await page.getByTestId('timer-bar').boundingBox();
-    expect(barBox && menuBox && metronomeBox && fretboardBox && timerBox).toBeTruthy();
+    expect(barBox && menuBox && tagsBox && metronomeBox && fretboardBox && timerBox).toBeTruthy();
     const barCenterX = barBox!.x + barBox!.width / 2;
     const metronomeCenterX = metronomeBox!.x + metronomeBox!.width / 2;
     expect(Math.abs(metronomeCenterX - barCenterX)).toBeLessThanOrEqual(2);
-    expect(menuBox!.x + menuBox!.width).toBeLessThan(metronomeBox!.x);
+    expect(menuBox!.x + menuBox!.width).toBeLessThan(tagsBox!.x);
+    expect(tagsBox!.x + tagsBox!.width).toBeLessThan(metronomeBox!.x);
     expect(fretboardBox!.x).toBeGreaterThan(metronomeBox!.x + metronomeBox!.width);
     expect(timerBox!.x).toBeGreaterThan(metronomeBox!.x + metronomeBox!.width);
 
