@@ -8,6 +8,7 @@ import {
   type FinalizedDraft,
 } from '../../core/practiceTracker';
 import type { SongRecord } from '../../core/schemas';
+import { Modal } from './Modal';
 
 interface PracticeSaveModalProps {
   drafts: FinalizedDraft[];
@@ -146,27 +147,68 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Save practice session"
-      data-testid="practice-save-modal"
-    >
-      <form className="modal modal-lg" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="modal-header">
-          <h2>{isRecovery ? 'Recover Practice Session' : 'Save Practice Session'}</h2>
-          <span className="muted" style={{ fontSize: 12 }}>
-            {rows.length} {rows.length === 1 ? 'record' : 'records'} in group
-          </span>
-        </div>
+    <Modal
+      title={isRecovery ? 'Recover Practice Session' : 'Save Practice Session'}
+      ariaLabel="Save practice session"
+      size="lg"
+      dismissable={false}
+      testId="practice-save-modal"
+      onSubmit={(e) => void handleSubmit(e)}
+      headerExtra={
+        <span className="muted" style={{ fontSize: 12 }}>
+          {rows.length} {rows.length === 1 ? 'record' : 'records'} in group
+        </span>
+      }
+      bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+      footerStyle={{ justifyContent: 'space-between' }}
+      footer={
+        <>
+          <div>
+            {confirmDiscardAll ? (
+              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                <span className="muted" style={{ fontSize: 12 }}>
+                  Discard all unsaved records?
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={onDiscardAll}
+                >
+                  Confirm Discard All
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setConfirmDiscardAll(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setConfirmDiscardAll(true)}
+                disabled={saving}
+              >
+                Discard Session
+              </button>
+            )}
+          </div>
 
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {error && (
-            <div className="banner" role="alert" style={{ borderRadius: 6 }}>
-              {error}
-            </div>
-          )}
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving
+              ? 'Saving…'
+              : `Save ${rows.length === 1 ? 'Record' : `All (${rows.length})`}`}
+          </button>
+        </>
+      }
+    >
+      {error && (
+        <div className="banner" role="alert" style={{ borderRadius: 6 }}>
+          {error}
+        </div>
+      )}
 
           {rows.map((row, idx) => {
             const highestUsed = getHighestTempoUsed(row.draft.tempoSegments);
@@ -342,49 +384,6 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
               </div>
             );
           })}
-        </div>
-
-        <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
-          <div>
-            {confirmDiscardAll ? (
-              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-                <span className="muted" style={{ fontSize: 12 }}>
-                  Discard all unsaved records?
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  onClick={onDiscardAll}
-                >
-                  Confirm Discard All
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setConfirmDiscardAll(false)}
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setConfirmDiscardAll(true)}
-                disabled={saving}
-              >
-                Discard Session
-              </button>
-            )}
-          </div>
-
-          <button type="submit" className="btn btn-primary" disabled={saving}>
-            {saving
-              ? 'Saving…'
-              : `Save ${rows.length === 1 ? 'Record' : `All (${rows.length})`}`}
-          </button>
-        </div>
-      </form>
-    </div>
+    </Modal>
   );
 };

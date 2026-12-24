@@ -76,11 +76,13 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
   children,
 }) => {
   const menuId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         className={className}
         aria-label={label}
@@ -103,6 +105,7 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
             title={item.title}
             onClick={() => {
               menuRef.current?.hidePopover();
+              triggerRef.current?.focus({ preventScroll: true });
               item.onSelect();
             }}
           >

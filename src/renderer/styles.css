@@ -642,32 +642,39 @@ textarea {
 }
 
 /* Modals */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.55);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-  padding: 20px;
-}
-
-.modal {
-  width: 100%;
+dialog.modal-dialog {
+  padding: 0;
+  width: calc(100vw - 40px);
   max-width: 780px;
   max-height: 90vh;
+  margin: auto;
   background: var(--surface);
+  color: var(--text);
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: var(--shadow);
-  display: flex;
-  flex-direction: column;
   overflow: hidden;
 }
 
-.modal-sm {
+dialog.modal-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.modal-dialog.modal-sm {
   max-width: 480px;
+}
+
+dialog.modal-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+}
+
+.modal-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 90vh;
+  flex: 1;
 }
 
 .modal-header {

@@ -14,12 +14,14 @@ import {
   type TempoChartPoint,
 } from '../../core/progress';
 import type { PracticeRecord, SongRecord } from '../../core/schemas';
+import { Modal } from './Modal';
 
 interface PracticeHistoryModalProps {
   records: PracticeRecord[];
   songs: SongRecord[];
   initialSongId?: string | null;
   isReadOnly: boolean;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
   onCreateManual: (input: SavePracticeRecordInput) => Promise<void>;
   onUpdateRecord: (input: UpdatePracticeRecordInput) => Promise<void>;
   onDeleteRecord: (recordId: string) => Promise<void>;
@@ -214,6 +216,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
   songs,
   initialSongId = null,
   isReadOnly,
+  returnFocusRef,
   onCreateManual,
   onUpdateRecord,
   onDeleteRecord,
@@ -383,58 +386,58 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       : null;
 
   return (
-    <div
-      className="modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Practice progress and history"
-      data-testid="practice-history-modal"
-    >
-      <div className="modal modal-lg">
-        <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <h2>Progress &amp; History</h2>
-            <div className="segmented" role="tablist" aria-label="Progress views">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'history'}
-                className={`btn btn-sm ${activeTab === 'history' ? 'btn-active' : ''}`}
-                data-testid="progress-tab-history"
-                onClick={() => setActiveTab('history')}
-              >
-                History ({records.length})
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === 'progress'}
-                className={`btn btn-sm ${activeTab === 'progress' ? 'btn-active' : ''}`}
-                data-testid="progress-tab-songs"
-                onClick={() => setActiveTab('progress')}
-              >
-                Song Progress
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={isReadOnly}
-              onClick={openManualForm}
-            >
-              + Manual Entry
-            </button>
-            <button type="button" className="btn btn-sm" onClick={onClose}>
-              Close
-            </button>
-          </div>
+    <Modal
+      title="Progress & History"
+      ariaLabel="Practice progress and history"
+      size="lg"
+      dismissable={true}
+      onRequestClose={() => {
+        if (!saving) onClose();
+      }}
+      returnFocusRef={returnFocusRef}
+      testId="practice-history-modal"
+      headerTitleExtra={
+        <div className="segmented" role="tablist" aria-label="Progress views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'history'}
+            className={`btn btn-sm ${activeTab === 'history' ? 'btn-active' : ''}`}
+            data-testid="progress-tab-history"
+            onClick={() => setActiveTab('history')}
+          >
+            History ({records.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'progress'}
+            className={`btn btn-sm ${activeTab === 'progress' ? 'btn-active' : ''}`}
+            data-testid="progress-tab-songs"
+            onClick={() => setActiveTab('progress')}
+          >
+            Song Progress
+          </button>
         </div>
-
-        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {/* This week (Mon start) & This month totals */}
+      }
+      headerExtra={
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={isReadOnly}
+            onClick={openManualForm}
+          >
+            + Manual Entry
+          </button>
+          <button type="button" className="btn btn-sm" onClick={onClose} disabled={saving}>
+            Close
+          </button>
+        </div>
+      }
+      bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+    >
+      {/* This week (Mon start) & This month totals */}
           <div className="progress-summary-strip">
             <div className="progress-stat-card">
               <div className="detail-label">This Week (Mon)</div>
@@ -955,8 +958,6 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
               )}
             </div>
           )}
-        </div>
-      </div>
-    </div>
+    </Modal>
   );
 };
