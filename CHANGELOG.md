@@ -4,6 +4,8 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
 ### Added
 
 - **Song menu:** edit, archive or delete a song from the library without opening it. Use the ⋯ button or right-click the song.
@@ -44,5 +46,5 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/jdxwang/guitar-toolbox/releases/tag/v0.1.0
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.1.0...v0.2.0
