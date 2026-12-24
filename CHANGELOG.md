@@ -4,6 +4,13 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+
+- **Keyboard shortcuts:** `Space`, `↑`/`↓`, `←`/`→`, `L`, `F` and `T` now always take precedence outside text fields, so focused dropdowns, checkboxes, sliders and buttons in the main window no longer hijack shortcuts or create accidental section switches.
+- **Dialogs:** all dialogs now use native modal `<dialog>` behaviour—`Tab` stays inside the open dialog, `Escape` closes dismissable dialogs (while Save Session and Recover Session still require an explicit save or discard choice), destructive confirmations focus Cancel first, and focus returns to the triggering control on close.
+- **Unsaved edits:** closing the Song Editor or History (or cancelling an open History entry form) via Cancel, Close or `Escape` now asks before discarding unsaved changes.
+- **Custom tunings and metronome presets:** deleting a custom tuning used by any song (including archived songs) is now blocked with a list of those songs. Deleting an unused custom tuning (renamed from "Del Tuning" to "Delete tuning") or a metronome preset now asks for confirmation. Songs referencing a missing custom tuning now show "Missing tuning" in Song Info and the Song Editor so it can be replaced.
+
 ## [0.3.0] - 2026-12-24
 
 > **Before you update:** if you share a library between computers, update all of them before saving a song or metronome preset with more than 16 beats. Versions 0.2.0 and earlier show those songs as damaged. A preset above 16 beats also makes all presets and custom tunings unavailable there until you update.
