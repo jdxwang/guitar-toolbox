@@ -190,8 +190,12 @@ textarea {
 }
 
 .song-row.selected {
-  background: var(--accent-soft);
-  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--accent-soft));
+}
+
+/* Muted text is too faint on the tint */
+.song-row.selected .song-item-meta {
+  color: var(--text);
 }
 
 .btn.btn-song-actions {
