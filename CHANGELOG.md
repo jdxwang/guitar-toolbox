@@ -4,6 +4,8 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-24
+
 ### Changed
 
 - **Consistent controls:** view mode, fretboard pitch/label toggles, History tabs and metronome subdivisions now share the same sliding segmented control. Toggle buttons such as Song Info and Fretboard share one active style, reserving solid blue for primary actions.
@@ -89,6 +91,8 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.1.0...v0.2.0
