@@ -255,7 +255,7 @@ test('Add song button: empty library, menu items, shortcuts while open, read-onl
     const pageBefore = await pageIndicator.innerText();
     const tempoBefore = await tempo.inputValue();
     const metronomeToggle = page.getByTestId('metronome-toggle');
-    const metronomeBefore = await metronomeToggle.innerText();
+    await expect(metronomeToggle).toHaveAttribute('aria-pressed', 'false');
 
     await addButton.click();
     await expect(importItem).toBeVisible();
@@ -267,7 +267,7 @@ test('Add song button: empty library, menu items, shortcuts while open, read-onl
     await expect(importItem).toBeVisible();
     await expect(pageIndicator).toHaveText(pageBefore);
     await expect(tempo).toHaveValue(tempoBefore);
-    await expect(metronomeToggle).toHaveText(metronomeBefore);
+    await expect(metronomeToggle).toHaveAttribute('aria-pressed', 'false');
 
     // The same keys work again once it closes
     await page.keyboard.press('Escape');

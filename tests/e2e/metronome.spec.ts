@@ -144,18 +144,18 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
     // Start metronome with Space and measure start response time
     const startMs = Date.now();
     await page2.keyboard.press('Space');
-    await expect(page2.getByTestId('metronome-toggle')).toHaveText('Stop');
+    await expect(page2.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
     const startLatencyMs = Date.now() - startMs;
     console.log(`[Metronome] Metronome start UI latency: ${startLatencyMs} ms`);
 
     // Turn PDF pages while metronome runs
     await page2.keyboard.press('ArrowRight');
     await expect(page2.getByTestId('page-indicator')).toHaveText('Page 2 of 6');
-    await expect(page2.getByTestId('metronome-toggle')).toHaveText('Stop');
+    await expect(page2.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
 
     // Stop metronome with Space
     await page2.keyboard.press('Space');
-    await expect(page2.getByTestId('metronome-toggle')).toHaveText('Start');
+    await expect(page2.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
 
     // 4. Shortcuts MUST NOT fire while typing in an input
     const searchInput = page2.getByLabel('Search songs');
@@ -163,7 +163,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
     await searchInput.type(' ');
     await page2.keyboard.press('ArrowUp');
     await page2.keyboard.press('ArrowDown');
-    await expect(page2.getByTestId('metronome-toggle')).toHaveText('Start');
+    await expect(page2.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
     await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('84');
     await searchInput.fill('');
 
@@ -190,6 +190,100 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
     expect(settingsRaw.metronomePresets).toHaveLength(1);
     expect(settingsRaw.metronomePresets[0].name).toBe('Blues Shuffle 6/8');
     expect(settingsRaw.metronomePresets[0].beatUnit).toBe('dotted-quarter');
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Bottom bar fits at the minimum window size with 4, 8 and 16 beats', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-bottom-bar-'));
+  const pdfPath = path.join(tmpRoot, 'Song.pdf');
+  await createTestPdf(pdfPath, 2);
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByLabel('Or enter a library folder path').fill(path.join(tmpRoot, 'Library'));
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await page.evaluate(async (srcPdf) => {
+      const imported = await window.guitarToolbox.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await window.guitarToolbox.createSong({
+        title: 'Wide Song',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-w', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 },
+        ],
+        capo: 0,
+        timeSignature: { beats: 4, unit: 4 },
+        sections: [{ id: 'sec-w', name: 'A long section name for the second solo', page: 1 }],
+        notes: '',
+      });
+    }, pdfPath);
+    await page.reload();
+    await page.getByTestId('song-list').getByText('Wide Song').click();
+    await page.getByLabel('Section', { exact: true }).selectOption('sec-w');
+
+    // A paused timer shows the most buttons: Resume and Finish
+    await page.getByTestId('timer-toggle').click();
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
+    await page.getByTestId('timer-toggle').click();
+    await expect(page.getByTestId('timer-stop')).toHaveText('Finish');
+
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      win.unmaximize();
+      win.setSize(1024, 680);
+    });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(1024);
+
+    const bar = page.locator('.bottom-bar');
+    await page.getByTestId('metronome-settings-toggle').click();
+    for (const beats of [4, 8, 16]) {
+      await page.getByLabel('Beats per bar').selectOption(String(beats));
+      await expect(page.locator('.metronome-beats .beat-dot')).toHaveCount(beats);
+      const overflow = await bar.evaluate((el) => ({
+        x: el.scrollWidth - el.clientWidth,
+        y: el.scrollHeight - el.clientHeight,
+      }));
+      expect(overflow, `${beats} beats`).toEqual({ x: 0, y: 0 });
+    }
+
+    // Verify bottom bar layout: menu on left, metronome centered, fretboard + timer on right
+    const barBox = await bar.boundingBox();
+    const menuBox = await page.getByTestId('bottom-menu-toggle').boundingBox();
+    const metronomeBox = await page.getByTestId('metronome-bar').boundingBox();
+    const fretboardBox = await page.getByTestId('fretboard-toggle').boundingBox();
+    const timerBox = await page.getByTestId('timer-bar').boundingBox();
+    expect(barBox && menuBox && metronomeBox && fretboardBox && timerBox).toBeTruthy();
+    const barCenterX = barBox!.x + barBox!.width / 2;
+    const metronomeCenterX = metronomeBox!.x + metronomeBox!.width / 2;
+    expect(Math.abs(metronomeCenterX - barCenterX)).toBeLessThanOrEqual(2);
+    expect(menuBox!.x + menuBox!.width).toBeLessThan(metronomeBox!.x);
+    expect(fretboardBox!.x).toBeGreaterThan(metronomeBox!.x + metronomeBox!.width);
+    expect(timerBox!.x).toBeGreaterThan(metronomeBox!.x + metronomeBox!.width);
+
+    // Gear menu pops up with History, Switch Library, and Theme toggle
+    const menuPopover = page.getByTestId('bottom-menu');
+    await expect(menuPopover).not.toBeVisible();
+    await page.getByTestId('bottom-menu-toggle').click();
+    await expect(menuPopover).toBeVisible();
+    await expect(menuPopover.getByTestId('history-open')).toBeVisible();
+    await expect(menuPopover.getByRole('button', { name: 'Switch Library' })).toBeVisible();
+    await expect(menuPopover.getByRole('button', { name: 'Dark Theme' })).toBeVisible();
+    await menuPopover.getByRole('button', { name: 'Dark Theme' }).click();
+    await expect(menuPopover).not.toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });

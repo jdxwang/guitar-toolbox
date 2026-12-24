@@ -1532,6 +1532,8 @@ export const App: React.FC = () => {
               song={selectedSong}
               document={selectedDocument}
               customTunings={library.settings.customTunings}
+              selectedSectionId={selectedSectionId}
+              onSelectSection={handleSelectSection}
               onRegisterJump={handleRegisterJump}
               shortcutsDisabled={hasModalOpen}
               isReadOnly={isReadOnly}
@@ -1735,7 +1737,76 @@ export const App: React.FC = () => {
       )}
 
       <footer className="bottom-bar">
-        <div className="bottom-bar-group">
+        <div className="bottom-bar-group bottom-left">
+          <button
+            type="button"
+            className="btn btn-icon bottom-menu-btn"
+            aria-label="Menu"
+            title="Menu"
+            data-testid="bottom-menu-toggle"
+            popoverTarget="bottom-bar-menu"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+          <div
+            id="bottom-bar-menu"
+            popover="auto"
+            className="action-menu bottom-menu-popover"
+            data-testid="bottom-menu"
+          >
+            {library && (
+              <>
+                <div className="bottom-menu-path" title={library.libraryPath}>
+                  {library.libraryPath}
+                </div>
+                <button
+                  type="button"
+                  className="action-menu-item"
+                  data-testid="history-open"
+                  popoverTarget="bottom-bar-menu"
+                  popoverTargetAction="hide"
+                  onClick={() => setHistoryOpen(true)}
+                >
+                  History ({library.practiceRecords.length})
+                </button>
+                <button
+                  type="button"
+                  className="action-menu-item"
+                  popoverTarget="bottom-bar-menu"
+                  popoverTargetAction="hide"
+                  onClick={() => void handleSwitchLibrary()}
+                >
+                  Switch Library
+                </button>
+                <div className="bottom-menu-divider" />
+              </>
+            )}
+            <button
+              type="button"
+              className="action-menu-item"
+              popoverTarget="bottom-bar-menu"
+              popoverTargetAction="hide"
+              onClick={() => void handleToggleTheme()}
+            >
+              {theme === 'light' ? 'Dark Theme' : 'Light Theme'}
+            </button>
+          </div>
+        </div>
+
+        <div className="bottom-bar-group bottom-center">
           <MetronomeBar
             config={metronomeConfig}
             running={metronomeRunning}
@@ -1746,29 +1817,19 @@ export const App: React.FC = () => {
             onTapTempo={handleTapTempo}
             onToggleSettings={() => setMetronomePanelOpen((open) => !open)}
           />
-          <div className="bottom-divider" />
-          {selectedSong && selectedSong.sections.length > 0 ? (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span className="muted">Section:</span>
-              <select
-                className="select"
-                aria-label="Section"
-                style={{ width: 'auto', padding: '2px 8px' }}
-                value={selectedSectionId}
-                onChange={(e) => handleSelectSection(e.target.value)}
-              >
-                <option value="">Whole song</option>
-                {selectedSong.sections.map((sec) => (
-                  <option key={sec.id} value={sec.id}>
-                    {sec.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <span className="muted">Section: —</span>
-          )}
-          <div className="bottom-divider" />
+        </div>
+
+        <div className="bottom-bar-group bottom-right">
+          <button
+            type="button"
+            className={`btn btn-sm ${fretboardOpen ? 'btn-active' : ''}`}
+            aria-pressed={fretboardOpen}
+            onClick={() => setFretboardOpen((v) => !v)}
+            data-testid="fretboard-toggle"
+            title="Show or hide fretboard (F)"
+          >
+            Fretboard
+          </button>
           <div className="timer-bar" data-testid="timer-bar">
             <span
               className={`timer-display ${timerStatus === 'running' ? 'is-running' : ''} ${
@@ -1793,12 +1854,12 @@ export const App: React.FC = () => {
             {timerStatus !== 'idle' && (
               <button
                 type="button"
-                className="btn btn-sm btn-danger"
+                className="btn btn-sm"
                 onClick={handleStopTimer}
                 data-testid="timer-stop"
-                title="Stop timer and open save panel"
+                title="Finish practice and open the save panel"
               >
-                Stop
+                Finish
               </button>
             )}
             <label
@@ -1813,49 +1874,7 @@ export const App: React.FC = () => {
               />
               Auto
             </label>
-            {library && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setHistoryOpen(true)}
-                data-testid="history-open"
-              >
-                History ({library.practiceRecords.length})
-              </button>
-            )}
           </div>
-        </div>
-
-        <div className="bottom-bar-group">
-          {library && (
-            <>
-              <span className="library-path-pill" title={library.libraryPath}>
-                {library.libraryPath}
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => void handleSwitchLibrary()}
-              >
-                Switch Library
-              </button>
-              <div className="bottom-divider" />
-            </>
-          )}
-          <button
-            type="button"
-            className={`btn btn-sm ${fretboardOpen ? 'btn-active' : ''}`}
-            aria-pressed={fretboardOpen}
-            onClick={() => setFretboardOpen((v) => !v)}
-            data-testid="fretboard-toggle"
-            title="Show or hide fretboard (F)"
-          >
-            Fretboard
-          </button>
-          <div className="bottom-divider" />
-          <button type="button" className="btn btn-sm" onClick={() => void handleToggleTheme()}>
-            {theme === 'light' ? 'Dark Theme' : 'Light Theme'}
-          </button>
         </div>
       </footer>
 

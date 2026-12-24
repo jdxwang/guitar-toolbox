@@ -83,7 +83,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     // 1. Scripted session: start metronome @ 90 BPM, start timer (T), run ~2s, switch to Solo @ 100 BPM for ~2s, test sleep pause
     await page2.locator('.pdf-stage').click();
     await page2.keyboard.press('Space');
-    await expect(page2.getByTestId('metronome-toggle')).toHaveText('Stop');
+    await expect(page2.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
     await page2.keyboard.press('t');
     await expect(page2.getByTestId('timer-toggle')).toHaveText('Pause');
 
@@ -152,6 +152,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     expect(lines[1].tempoSegments[0].seconds).toBeLessThanOrEqual(3);
 
     // 3. History modal: manual entry, edit, and delete
+    await page2.getByTestId('bottom-menu-toggle').click();
     await page2.getByTestId('history-open').click();
     await expect(page2.getByTestId('practice-history-modal')).toBeVisible();
     await page2.getByRole('button', { name: '+ Manual Entry' }).click();
