@@ -2,8 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import type { SavePracticeRecordInput, UpdatePracticeRecordInput } from '../../core/ipc';
 import { clampBpm } from '../../core/metronome';
 import {
+  formatDisplayDate,
   formatDuration,
   formatLocalDate,
+  formatReadableDuration,
   parseDurationInput,
   type PracticeActivity,
 } from '../../core/practiceTracker';
@@ -15,6 +17,7 @@ import {
 } from '../../core/progress';
 import type { PracticeRecord, SongRecord } from '../../core/schemas';
 import { Modal } from './Modal';
+import { SegmentedControl } from './SegmentedControl';
 
 interface PracticeHistoryModalProps {
   records: PracticeRecord[];
@@ -88,7 +91,7 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
 }) => {
   if (points.length === 0) {
     return (
-      <div className="muted" style={{ fontSize: 12, padding: '12px 0' }}>
+      <div className="muted text-xs mt-2 mb-2">
         No tempo data recorded for this song yet.
       </div>
     );
@@ -187,21 +190,22 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
         {/* Data points */}
         {points.map((pt, idx) => {
           const cx = xAt(idx);
+          const dateLabel = formatDisplayDate(pt.localDate, { relative: false });
           return (
             <g key={pt.id}>
               {pt.sloppy !== null && (
                 <circle cx={cx} cy={yAt(pt.sloppy)} r={3.5} className="chart-dot-sloppy">
-                  <title>{`${pt.localDate}: Sloppy ${pt.sloppy} BPM`}</title>
+                  <title>{`${dateLabel}: Sloppy ${pt.sloppy} BPM`}</title>
                 </circle>
               )}
               {pt.clean !== null && (
                 <circle cx={cx} cy={yAt(pt.clean)} r={4} className="chart-dot-clean">
-                  <title>{`${pt.localDate}: Clean ${pt.clean} BPM`}</title>
+                  <title>{`${dateLabel}: Clean ${pt.clean} BPM`}</title>
                 </circle>
               )}
               {pt.perfect !== null && (
                 <circle cx={cx} cy={yAt(pt.perfect)} r={4.5} className="chart-dot-perfect">
-                  <title>{`${pt.localDate}: Perfect ${pt.perfect} BPM`}</title>
+                  <title>{`${dateLabel}: Perfect ${pt.perfect} BPM`}</title>
                 </circle>
               )}
             </g>
@@ -210,11 +214,11 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
 
         {/* X axis start & end dates */}
         <text x={padL} y={height - 6} textAnchor="start" className="chart-axis-text">
-          {points[0]?.localDate}
+          {points[0] ? formatDisplayDate(points[0].localDate, { relative: false }) : ''}
         </text>
         {points.length > 1 && (
           <text x={width - padR} y={height - 6} textAnchor="end" className="chart-axis-text">
-            {points[points.length - 1]?.localDate}
+            {formatDisplayDate(points[points.length - 1]!.localDate, { relative: false })}
           </text>
         )}
       </svg>
@@ -445,31 +449,28 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
         returnFocusRef={returnFocusRef}
         testId="practice-history-modal"
         headerTitleExtra={
-          <div className="segmented" role="tablist" aria-label="Progress views">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'history'}
-              className={`btn btn-sm ${activeTab === 'history' ? 'btn-active' : ''}`}
-              data-testid="progress-tab-history"
-              onClick={() => setActiveTab('history')}
-            >
-              History ({records.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'progress'}
-              className={`btn btn-sm ${activeTab === 'progress' ? 'btn-active' : ''}`}
-              data-testid="progress-tab-songs"
-              onClick={() => setActiveTab('progress')}
-            >
-              Song Progress
-            </button>
-          </div>
+          <SegmentedControl<'history' | 'progress'>
+            ariaLabel="Progress views"
+            role="tablist"
+            size="sm"
+            value={activeTab}
+            onChange={setActiveTab}
+            options={[
+              {
+                value: 'history',
+                label: `History (${records.length})`,
+                testId: 'progress-tab-history',
+              },
+              {
+                value: 'progress',
+                label: 'Song Progress',
+                testId: 'progress-tab-songs',
+              },
+            ]}
+          />
         }
         headerExtra={
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="row-sm">
             <button
               type="button"
               className="btn btn-sm btn-primary"
@@ -488,32 +489,31 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
             </button>
           </div>
         }
-        bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
       >
         {/* This week (Mon start) & This month totals */}
           <div className="progress-summary-strip">
             <div className="progress-stat-card">
-              <div className="detail-label">This Week (Mon)</div>
+              <div className="detail-label">This week</div>
               <div className="detail-value" data-testid="progress-week-total">
-                {formatDuration(periodTotals.thisWeekSeconds)}
+                {formatReadableDuration(periodTotals.thisWeekSeconds)}
               </div>
             </div>
             <div className="progress-stat-card">
               <div className="detail-label">This Month</div>
               <div className="detail-value" data-testid="progress-month-total">
-                {formatDuration(periodTotals.thisMonthSeconds)}
+                {formatReadableDuration(periodTotals.thisMonthSeconds)}
               </div>
             </div>
             <div className="progress-stat-card">
               <div className="detail-label">All Time</div>
               <div className="detail-value" data-testid="progress-alltime-total">
-                {formatDuration(periodTotals.allTimeSeconds)}
+                {formatReadableDuration(periodTotals.allTimeSeconds)}
               </div>
             </div>
           </div>
 
           {error && (
-            <div className="banner" role="alert" style={{ borderRadius: 6 }}>
+            <div className="banner banner-inline" role="alert">
               {error}
             </div>
           )}
@@ -659,7 +659,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                         </label>
                       </>
                     ) : (
-                      <label className="form-field" style={{ gridColumn: 'span 2' }}>
+                      <label className="form-field form-span-2">
                         <span>Exercise name</span>
                         <input
                           type="text"
@@ -756,7 +756,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                     />
                   </label>
 
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <div className="row-end">
                     <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
                       {saving
                         ? 'Saving…'
@@ -769,7 +769,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
               )}
 
               {filteredRecords.length === 0 ? (
-                <div className="muted" style={{ padding: 20, textAlign: 'center' }}>
+                <div className="muted empty-state">
                   {records.length === 0
                     ? 'No practice records yet. Start the timer or add a manual entry.'
                     : 'No practice records match your filters.'}
@@ -785,9 +785,9 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                       <div className="history-item-main">
                         <div className="history-item-title">
                           <strong>{formatRecordActivity(rec, songs)}</strong>
-                          <span className="badge">{formatDuration(rec.activeSeconds)}</span>
-                          <span className="muted" style={{ fontSize: 12 }}>
-                            {rec.localDate} · {rec.source}
+                          <span className="badge">{formatReadableDuration(rec.activeSeconds)}</span>
+                          <span className="muted text-xs">
+                            {formatDisplayDate(rec.localDate)} · {rec.source}
                           </span>
                         </div>
                         <div className="history-item-meta">
@@ -805,10 +805,10 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                             </span>
                           )}
                           {rec.tempoSegments.length > 0 && (
-                            <span className="muted" style={{ fontSize: 12 }}>
+                            <span className="muted text-xs">
                               Metronome:{' '}
                               {rec.tempoSegments
-                                .map((s) => `${s.bpm} BPM (${formatDuration(s.seconds)})`)
+                                .map((s) => `${s.bpm} BPM (${formatReadableDuration(s.seconds)})`)
                                 .join(', ')}
                             </span>
                           )}
@@ -863,7 +863,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
             /* Song Progress Tab */
             <div className="song-progress-view" data-testid="song-progress-view">
               {songs.length === 0 ? (
-                <div className="muted" style={{ padding: 20, textAlign: 'center' }}>
+                <div className="muted empty-state">
                   Import a PDF and add a song to track song progress.
                 </div>
               ) : (
@@ -893,13 +893,15 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                         <div className="progress-stat-card">
                           <div className="detail-label">Song Total Time</div>
                           <div className="detail-value" data-testid="song-progress-total-time">
-                            {formatDuration(songProgress.totalSeconds)}
+                            {formatReadableDuration(songProgress.totalSeconds)}
                           </div>
                         </div>
                         <div className="progress-stat-card">
                           <div className="detail-label">Last Practised</div>
                           <div className="detail-value" data-testid="song-progress-last-date">
-                            {songProgress.lastPractisedDate ?? 'Never'}
+                            {songProgress.lastPractisedDate
+                              ? formatDisplayDate(songProgress.lastPractisedDate)
+                              : 'Never'}
                           </div>
                         </div>
                         <div className="progress-stat-card">
@@ -926,7 +928,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                             <td>
                               <strong>Whole song</strong>
                             </td>
-                            <td>{formatDuration(songProgress.wholeSongSeconds)}</td>
+                            <td>{formatReadableDuration(songProgress.wholeSongSeconds)}</td>
                             <td>
                               {songProgress.wholeSongBestTempos.perfect !== null ? (
                                 <span className="badge badge-perfect">
@@ -962,7 +964,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                               data-testid={`section-progress-${sec.sectionId}`}
                             >
                               <td>{sec.name}</td>
-                              <td>{formatDuration(sec.totalSeconds)}</td>
+                              <td>{formatReadableDuration(sec.totalSeconds)}</td>
                               <td>
                                 {sec.bestTempos.perfect !== null ? (
                                   <span className="badge badge-perfect">
@@ -997,7 +999,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                       </table>
 
                       <div className="detail-card">
-                        <div className="detail-label" style={{ marginBottom: 8 }}>
+                        <div className="detail-label mb-2">
                           Tempo Over Time
                         </div>
                         <TempoChart
@@ -1051,7 +1053,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
             </>
           }
         >
-          <p style={{ margin: 0 }}>You have unsaved changes. Discard them?</p>
+          <p className="modal-copy">You have unsaved changes. Discard them?</p>
         </Modal>
       )}
     </>
