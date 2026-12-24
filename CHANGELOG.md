@@ -4,6 +4,20 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Added
+
+- **24-beat time signatures:** metronome bars, presets and songs now support up to 24 beats per bar (raised from 16).
+- **Bottom bar status tags:** active Muted bars (`Mute 2:1`) and Speed trainer (`88 → 120`) modes appear as tags beside the Play button without shifting controls.
+
+### Changed
+
+- **Metronome popover:** replaced the full-width bottom settings drawer with a 400 px popover anchored to a sliders button in the bottom bar. Beat accents use a responsive grid with Accent, Normal and Off states, subdivisions use a single row with dot patterns (with Swing labelled Shuffle), Speed trainer and Muted bars use toggle switches, and sound/count-in controls tuck into a collapsible section.
+- **Bottom bar time signature and beat circles:** displays a stacked time signature beside a fixed-width beat circle area that scales across 1–24 beats without shifting the bottom bar.
+- **Speed trainer start tempo:** switching the speed trainer on fills Start from the current tempo without changing playback speed, and restarts the bar count cleanly.
+- **Presets header:** presets live in the popover header with a ⋯ menu for Rename and Delete, and inline Save… naming.
+
+> **Compatibility note:** Update every computer that shares a library before saving songs or metronome presets with more than 16 beats. Earlier versions (v0.2.0 and below) reject `settings.json` if it contains a preset above 16 beats (making presets and custom tunings unavailable until updated) and show songs with more than 16 beats as damaged.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
