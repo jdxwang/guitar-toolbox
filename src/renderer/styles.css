@@ -147,9 +147,10 @@ textarea {
 }
 
 .btn.btn-add-song {
-  min-width: 28px;
-  font-size: 16px;
-  line-height: 1.2;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
 }
 
 .sidebar-controls {
