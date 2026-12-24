@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_TIME_SIGNATURE_BEATS } from './constants';
 import type {
   CustomTuning,
   DocumentRecord,
@@ -100,7 +101,7 @@ export const SaveMetronomePresetInputSchema = z.object({
   bpm: z.number().int().min(20).max(300),
   timeSignature: TimeSignatureSchema,
   beatUnit: MetronomeBeatUnitSchema,
-  accents: z.array(BeatAccentSchema).min(1).max(16),
+  accents: z.array(BeatAccentSchema).min(1).max(MAX_TIME_SIGNATURE_BEATS),
   subdivision: MetronomeSubdivisionSchema,
   countInBars: z.number().int().min(0).max(4),
   speedTrainer: SpeedTrainerConfigSchema,

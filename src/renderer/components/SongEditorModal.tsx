@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  MAX_TIME_SIGNATURE_BEATS,
   SCALES,
   TIME_SIGNATURE_UNITS,
   TONICS,
@@ -159,8 +160,10 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
     let parsedTs: { beats: number; unit: TimeSignatureUnit } | null = null;
     if (tsBeats.trim() !== '') {
       const beats = Number(tsBeats);
-      if (!Number.isInteger(beats) || beats < 1 || beats > 16) {
-        setError('Time signature beats must be a whole number between 1 and 16.');
+      if (!Number.isInteger(beats) || beats < 1 || beats > MAX_TIME_SIGNATURE_BEATS) {
+        setError(
+          `Time signature beats must be a whole number between 1 and ${MAX_TIME_SIGNATURE_BEATS}.`
+        );
         return null;
       }
       parsedTs = { beats, unit: tsUnit };
@@ -464,7 +467,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
                 className="input"
                 type="number"
                 min={1}
-                max={16}
+                max={MAX_TIME_SIGNATURE_BEATS}
                 value={tsBeats}
                 onChange={(e) => setTsBeats(e.target.value)}
                 placeholder="e.g. 4"

@@ -1,3 +1,4 @@
+import { MAX_TIME_SIGNATURE_BEATS } from './constants';
 import type { TimeSignature } from './schemas';
 
 export const MIN_BPM = 20;
@@ -93,7 +94,7 @@ export function getEffectiveBeatsPerBar(
 }
 
 export function defaultAccentsForBeats(beatsCount: number): BeatAccent[] {
-  const count = Math.max(1, Math.min(16, Math.round(beatsCount)));
+  const count = Math.max(1, Math.min(MAX_TIME_SIGNATURE_BEATS, Math.round(beatsCount)));
   return Array.from({ length: count }, (_, idx) => (idx === 0 ? 'accent' : 'normal'));
 }
 
@@ -101,7 +102,7 @@ export function normalizeAccents(
   beatsCount: number,
   accents?: readonly BeatAccent[]
 ): BeatAccent[] {
-  const count = Math.max(1, Math.min(16, Math.round(beatsCount)));
+  const count = Math.max(1, Math.min(MAX_TIME_SIGNATURE_BEATS, Math.round(beatsCount)));
   if (!accents || accents.length === 0) {
     return defaultAccentsForBeats(count);
   }
@@ -118,9 +119,9 @@ export function normalizeAccents(
 }
 
 export function cycleBeatAccent(accent: BeatAccent): BeatAccent {
-  if (accent === 'accent') return 'normal';
-  if (accent === 'normal') return 'silent';
-  return 'accent';
+  if (accent === 'silent') return 'normal';
+  if (accent === 'normal') return 'accent';
+  return 'silent';
 }
 
 export function getSubdivisionOffsets(subdivision: MetronomeSubdivision): readonly number[] {
@@ -144,6 +145,29 @@ export function isBarMuted(mainBarIndex0: number, mutedBars: MutedBarsConfig): b
   const muteBars = Math.max(1, Math.round(mutedBars.muteBars));
   const cycle = playBars + muteBars;
   return mainBarIndex0 % cycle >= playBars;
+}
+
+export function getBeatsPerRow(count: number): number {
+  const n = Math.max(1, Math.round(count));
+  if (n <= 9) return n;
+  if (n % 5 === 0) return 5;
+  if (n % 3 === 0) return 6;
+  if (n % 7 === 0) return 7;
+  return 8;
+}
+
+export function switchOnSpeedTrainer(
+  trainer: SpeedTrainerConfig,
+  currentBpm: number
+): SpeedTrainerConfig {
+  const startBpm = clampBpm(currentBpm);
+  const endBpm = trainer.endBpm > startBpm ? clampBpm(trainer.endBpm) : clampBpm(startBpm + 20);
+  return {
+    ...trainer,
+    enabled: true,
+    startBpm,
+    endBpm,
+  };
 }
 
 export function createDefaultMetronomeConfig(): MetronomeConfig {
@@ -174,7 +198,7 @@ export function createDefaultMetronomeConfig(): MetronomeConfig {
 
 export function normalizeMetronomeConfig(raw: MetronomeConfig): MetronomeConfig {
   const ts: TimeSignature = {
-    beats: Math.max(1, Math.min(16, Math.round(raw.timeSignature.beats))),
+    beats: Math.max(1, Math.min(MAX_TIME_SIGNATURE_BEATS, Math.round(raw.timeSignature.beats))),
     unit: raw.timeSignature.unit,
   };
   const beatUnit = normalizeBeatUnit(ts, raw.beatUnit);
@@ -329,7 +353,7 @@ export class MetronomeScheduler {
     accents?: readonly BeatAccent[]
   ): void {
     const ts: TimeSignature = {
-      beats: Math.max(1, Math.min(16, Math.round(timeSignature.beats))),
+      beats: Math.max(1, Math.min(MAX_TIME_SIGNATURE_BEATS, Math.round(timeSignature.beats))),
       unit: timeSignature.unit,
     };
     const nextBeatUnit = normalizeBeatUnit(ts, beatUnit ?? this.config.beatUnit);
@@ -364,6 +388,7 @@ export class MetronomeScheduler {
       >
     >
   ): void {
+    const wasTrainerEnabled = this.config.speedTrainer.enabled;
     const next: MetronomeConfig = {
       ...this.config,
       ...patch,
@@ -376,6 +401,12 @@ export class MetronomeScheduler {
     };
     const normalized = normalizeMetronomeConfig(next);
     this.config = normalized;
+    if (!wasTrainerEnabled && normalized.speedTrainer.enabled) {
+      this.pendingTrainerTransition = false;
+      const midMainBar =
+        this.running && this.countInRemainingBars === 0 && this.beatInBar > 0;
+      this.trainerBarsInStep = midMainBar ? -1 : 0;
+    }
     if (patch.accents && this.pendingSignature) {
       const pendingBeats = getEffectiveBeatsPerBar(
         this.pendingSignature.timeSignature,

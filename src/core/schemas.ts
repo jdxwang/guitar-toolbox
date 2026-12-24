@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   CURRENT_SCHEMA_VERSION,
+  MAX_TIME_SIGNATURE_BEATS,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -40,7 +41,7 @@ export const CustomTuningSchema = z.object({
 export type CustomTuning = z.infer<typeof CustomTuningSchema>;
 
 export const TimeSignatureSchema = z.object({
-  beats: z.number().int().min(1).max(16),
+  beats: z.number().int().min(1).max(MAX_TIME_SIGNATURE_BEATS),
   unit: z.union([z.literal(2), z.literal(4), z.literal(8), z.literal(16)]),
 });
 export type TimeSignature = z.infer<typeof TimeSignatureSchema>;
@@ -72,7 +73,7 @@ export const MetronomePresetSchema = z.object({
   bpm: z.number().int().min(20).max(300),
   timeSignature: TimeSignatureSchema,
   beatUnit: MetronomeBeatUnitSchema.default('bottom'),
-  accents: z.array(BeatAccentSchema).min(1).max(16),
+  accents: z.array(BeatAccentSchema).min(1).max(MAX_TIME_SIGNATURE_BEATS),
   subdivision: MetronomeSubdivisionSchema.default('none'),
   countInBars: z.number().int().min(0).max(4).default(0),
   speedTrainer: SpeedTrainerConfigSchema,

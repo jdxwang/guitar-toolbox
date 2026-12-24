@@ -73,5 +73,6 @@ export const BUILT_IN_TUNINGS: readonly TuningMetadata[] = [
   { id: 'open-d', name: 'Open D', notes: 'D A D F♯ A D', writtenShift: 0 },
 ] as const;
 
+export const MAX_TIME_SIGNATURE_BEATS = 24;
 export const TIME_SIGNATURE_UNITS = [2, 4, 8, 16] as const;
 export type TimeSignatureUnit = (typeof TIME_SIGNATURE_UNITS)[number];
