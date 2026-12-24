@@ -151,6 +151,92 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 /**
+ * Formats a duration in seconds for human-readable display (e.g. "9h 40m 0s", "5m 30s", "45s").
+ * Omits leading zero units while always showing seconds.
+ */
+export function formatReadableDuration(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.round(totalSeconds));
+  const hours = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = clamped % 60;
+  if (hours > 0) {
+    return `${hours}h ${mins}m ${secs}s`;
+  }
+  if (mins > 0) {
+    return `${mins}m ${secs}s`;
+  }
+  return `${secs}s`;
+}
+
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+/**
+ * Parses a YYYY-MM-DD calendar date into local year/month/day components without UTC shift.
+ */
+function parseLocalDateParts(localDate: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(localDate.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  // Validate real calendar date (e.g. reject Feb 30)
+  const check = new Date(year, month - 1, day);
+  if (
+    check.getFullYear() !== year ||
+    check.getMonth() !== month - 1 ||
+    check.getDate() !== day
+  ) {
+    return null;
+  }
+  return { year, month, day };
+}
+
+/**
+ * Formats a YYYY-MM-DD local date for display:
+ * - "Today" / "Yesterday" when relative is true (default)
+ * - "24 Dec" when in the same year as `now`
+ * - "24 Dec 2025" when in a different year
+ */
+export function formatDisplayDate(
+  localDate: string,
+  options?: { now?: Date; relative?: boolean }
+): string {
+  const parts = parseLocalDateParts(localDate);
+  if (!parts) return localDate;
+
+  const now = options?.now ?? new Date();
+  const relative = options?.relative ?? true;
+
+  if (relative) {
+    const todayStr = formatLocalDate(now);
+    if (localDate === todayStr) return 'Today';
+
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (localDate === formatLocalDate(yesterday)) return 'Yesterday';
+  }
+
+  const monthName = SHORT_MONTHS[parts.month - 1];
+  if (parts.year === now.getFullYear()) {
+    return `${parts.day} ${monthName}`;
+  }
+  return `${parts.day} ${monthName} ${parts.year}`;
+}
+
+/**
  * Parses duration strings such as "15:00", "1:05:30", or plain seconds ("90").
  * Returns null if invalid.
  */

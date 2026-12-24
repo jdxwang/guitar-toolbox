@@ -4,7 +4,9 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   extractDraftsFromRecovery,
+  formatDisplayDate,
   formatDuration,
+  formatReadableDuration,
   getHighestTempoUsed,
   mergePracticeRecords,
   parseDurationInput,
@@ -374,5 +376,54 @@ describe('Practice log cross-device edits, retry queue, truncated lines, and dai
     ]);
     expect(merged).toHaveLength(1);
     expect(merged[0]!.comment).toBe('v2-late');
+  });
+});
+
+describe('Readable date and duration formatters', () => {
+  it('formats durations as h m s omitting leading zero units', () => {
+    expect(formatReadableDuration(0)).toBe('0s');
+    expect(formatReadableDuration(-5)).toBe('0s');
+    expect(formatReadableDuration(45)).toBe('45s');
+    expect(formatReadableDuration(60)).toBe('1m 0s');
+    expect(formatReadableDuration(330)).toBe('5m 30s');
+    expect(formatReadableDuration(3605)).toBe('1h 0m 5s');
+    expect(formatReadableDuration(9 * 3600 + 40 * 60)).toBe('9h 40m 0s');
+  });
+
+  it('formats dates as Today, Yesterday, D Mon, or D Mon YYYY', () => {
+    const now = new Date(2026, 11, 24, 15, 30, 0); // 24 Dec 2026 local
+    expect(formatDisplayDate('2026-12-24', { now })).toBe('Today');
+    expect(formatDisplayDate('2026-12-23', { now })).toBe('Yesterday');
+    expect(formatDisplayDate('2026-12-05', { now })).toBe('5 Dec');
+    expect(formatDisplayDate('2026-01-01', { now })).toBe('1 Jan');
+    expect(formatDisplayDate('2025-12-24', { now })).toBe('24 Dec 2025');
+    // Chart axis mode disables Today/Yesterday
+    expect(formatDisplayDate('2026-12-24', { now, relative: false })).toBe('24 Dec');
+    expect(formatDisplayDate('2026-12-23', { now, relative: false })).toBe('23 Dec');
+    expect(formatDisplayDate('2025-12-24', { now, relative: false })).toBe('24 Dec 2025');
+    // Month boundary for Yesterday
+    const mar1 = new Date(2026, 2, 1, 9, 0, 0);
+    expect(formatDisplayDate('2026-02-28', { now: mar1 })).toBe('Yesterday');
+  });
+
+  it('does not shift localDate backward in a time zone behind UTC', () => {
+    const prevTz = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      const now = new Date(2026, 11, 24, 18, 0, 0);
+      expect(now.getTimezoneOffset()).toBeGreaterThan(0);
+      // Confirm new Date('2026-12-24') would have shifted to the 23rd in this TZ
+      expect(new Date('2026-12-24').getDate()).toBe(23);
+      // formatDisplayDate must stay on 24 Dec
+      expect(formatDisplayDate('2026-12-24', { now })).toBe('Today');
+      expect(formatDisplayDate('2026-12-24', { now, relative: false })).toBe('24 Dec');
+      expect(formatDisplayDate('2025-12-24', { now })).toBe('24 Dec 2025');
+    } finally {
+      if (prevTz === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = prevTz;
+      }
+    }
   });
 });
