@@ -479,7 +479,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
           </div>
 
           <div className="form-row">
-            <div className="form-field" style={{ gridColumn: 'span 2' }}>
+            <div className="form-field form-span-2">
               <label htmlFor="song-document">PDF Document *</label>
               <select
                 id="song-document"
@@ -523,8 +523,8 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
 
           {selectedDoc && (
             <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span className="muted" style={{ fontSize: 12 }}>
+              <div className="row-between mb-2">
+                <span className="muted text-xs">
                   Selected range: pages {startPage}–{endPage} (
                   {Math.max(0, endPage - startPage + 1)}{' '}
                   {endPage - startPage + 1 === 1 ? 'page' : 'pages'})
@@ -663,18 +663,18 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
           </div>
 
           <div className="form-field">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="row-between">
               <label>Sections</label>
               <button type="button" className="btn btn-sm" onClick={handleAddSection}>
                 + Add Section
               </button>
             </div>
             {sections.length === 0 ? (
-              <div className="muted" style={{ fontSize: 12 }}>
+              <div className="muted text-xs">
                 No sections yet. Add sections (e.g. Intro, Solo) with optional page and target BPM.
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="stack-sm">
                 {sections.map((sec, idx) => (
                   <div key={sec.id} className="section-editor-row">
                     <input
@@ -756,7 +756,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
             </>
           }
         >
-          <p style={{ margin: 0 }}>You have unsaved changes. Discard them?</p>
+          <p className="modal-copy">You have unsaved changes. Discard them?</p>
         </Modal>
       )}
     </>

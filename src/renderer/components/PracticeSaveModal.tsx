@@ -150,23 +150,21 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
     <Modal
       title={isRecovery ? 'Recover Practice Session' : 'Save Practice Session'}
       ariaLabel="Save practice session"
-      size="lg"
       dismissable={false}
       testId="practice-save-modal"
       onSubmit={(e) => void handleSubmit(e)}
       headerExtra={
-        <span className="muted" style={{ fontSize: 12 }}>
+        <span className="muted text-xs">
           {rows.length} {rows.length === 1 ? 'record' : 'records'} in group
         </span>
       }
-      bodyStyle={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-      footerStyle={{ justifyContent: 'space-between' }}
+      footerClassName="modal-footer-between"
       footer={
         <>
           <div>
             {confirmDiscardAll ? (
-              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
-                <span className="muted" style={{ fontSize: 12 }}>
+              <div className="inline-row-sm">
+                <span className="muted text-xs">
                   Discard all unsaved records?
                 </span>
                 <button
@@ -205,7 +203,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
       }
     >
       {error && (
-        <div className="banner" role="alert" style={{ borderRadius: 6 }}>
+        <div className="banner banner-inline" role="alert">
           {error}
         </div>
       )}
@@ -221,7 +219,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
                 <div className="practice-draft-header">
                   <div>
                     <strong>{describeActivity(row.draft, songs)}</strong>
-                    <div className="muted" style={{ fontSize: 12 }}>
+                    <div className="muted text-xs">
                       {row.draft.localDate}
                       {row.draft.tempoSegments.length > 0
                         ? ` · Tempos: ${row.draft.tempoSegments
@@ -230,7 +228,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
                         : ' · No metronome'}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div className="row-sm">
                     {row.confirmDiscard ? (
                       <>
                         <button
