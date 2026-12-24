@@ -35,6 +35,8 @@ export interface ModalProps {
   testId?: string;
   /** When set, wraps header, body and footer in a <form> with this submit handler */
   onSubmit?: (e: React.FormEvent<HTMLFormElement>) => void;
+  /** Optional extra class on .modal-footer */
+  footerClassName?: string;
   /** Optional inline styles on .modal-body */
   bodyStyle?: React.CSSProperties;
   /** Optional inline styles on .modal-footer */
@@ -55,6 +57,7 @@ export const Modal: React.FC<ModalProps> = ({
   initialFocusRef,
   testId,
   onSubmit,
+  footerClassName,
   bodyStyle,
   footerStyle,
 }) => {
@@ -151,7 +154,7 @@ export const Modal: React.FC<ModalProps> = ({
     <>
       <div className="modal-header">
         {headerTitleExtra ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="modal-title-group">
             <h2 id={titleId}>{title}</h2>
             {headerTitleExtra}
           </div>
@@ -164,7 +167,10 @@ export const Modal: React.FC<ModalProps> = ({
         {children}
       </div>
       {footer && (
-        <div className="modal-footer" style={footerStyle}>
+        <div
+          className={`modal-footer${footerClassName ? ` ${footerClassName}` : ''}`}
+          style={footerStyle}
+        >
           {footer}
         </div>
       )}

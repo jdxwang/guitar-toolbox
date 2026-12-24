@@ -1366,12 +1366,11 @@ export const App: React.FC = () => {
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
                 <div className="sidebar-sort-row">
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <label className="inline-row-sm">
                     Sort:
                     <select
-                      className="select"
+                      className="select select-inline"
                       aria-label="Sort songs"
-                      style={{ width: 'auto', padding: '2px 6px' }}
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as SongSortBy)}
                     >
@@ -1394,7 +1393,7 @@ export const App: React.FC = () => {
 
             <div className="song-list" data-testid="song-list">
               {visibleSongs.length === 0 ? (
-                <div className="muted" style={{ padding: 14, fontSize: 13 }}>
+                <div className="muted text-sm empty-state">
                   {library.songs.length === 0
                     ? 'No songs yet. Import a PDF to get started.'
                     : 'No songs match your filter.'}
@@ -1504,7 +1503,7 @@ export const App: React.FC = () => {
                   presets and custom tunings is disabled to protect your existing{' '}
                   <code>settings.json</code>.
                 </span>
-                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                <div className="row-sm">
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
@@ -1676,21 +1675,17 @@ export const App: React.FC = () => {
                 <div className="center-card" data-testid="welcome-card">
                   <h1>guitar-toolbox</h1>
                   {missingLibrary ? (
-                    <div data-testid="library-not-found" style={{ marginTop: 12 }}>
-                      <div
-                        className="banner"
-                        role="alert"
-                        style={{ marginBottom: 14, borderRadius: 6 }}
-                      >
+                    <div data-testid="library-not-found" className="mt-3">
+                      <div className="banner banner-inline mb-3" role="alert">
                         <div>
                           <strong>Library not found</strong>
                         </div>
-                        <div style={{ marginTop: 4 }}>{missingLibrary.reason}</div>
-                        <div className="muted" style={{ marginTop: 6, fontSize: 12 }}>
+                        <div className="mt-1">{missingLibrary.reason}</div>
+                        <div className="muted text-xs mt-2">
                           <code>{missingLibrary.libraryPath}</code>
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+                      <div className="row-sm mb-4">
                         <button
                           type="button"
                           className="btn btn-primary"
@@ -1719,30 +1714,24 @@ export const App: React.FC = () => {
                   )}
 
                   {openError && (
-                    <div
-                      className="banner"
-                      role="alert"
-                      style={{ marginBottom: 12, borderRadius: 6 }}
-                    >
+                    <div className="banner banner-inline mb-3" role="alert">
                       {openError}
                     </div>
                   )}
 
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 18 }}>
+                  <div className="stack-md mt-4">
                     {!missingLibrary && (
-                      <div style={{ display: 'flex', gap: 8 }}>
+                      <div className="row-sm">
                         <button
                           type="button"
-                          className="btn btn-primary"
-                          style={{ flex: 1 }}
+                          className="btn btn-primary flex-1"
                           onClick={() => void handleChooseFolder()}
                         >
                           Open Library Folder…
                         </button>
                         <button
                           type="button"
-                          className="btn"
-                          style={{ flex: 1 }}
+                          className="btn flex-1"
                           onClick={() => void handleChooseCreateFolder()}
                         >
                           Create New Library…
@@ -1752,7 +1741,7 @@ export const App: React.FC = () => {
 
                     <div className="form-field">
                       <label htmlFor="manual-library-path">Or enter a library folder path</label>
-                      <div style={{ display: 'flex', gap: 8 }}>
+                      <div className="row-sm">
                         <input
                           id="manual-library-path"
                           className="input"
@@ -1793,7 +1782,7 @@ export const App: React.FC = () => {
                           library.documents.length === 1 ? 'PDF' : 'PDFs'
                         }.`}
                   </p>
-                  <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
+                  <div className="row-sm mt-4">
                     <button
                       type="button"
                       className="btn btn-primary"
@@ -1991,8 +1980,7 @@ export const App: React.FC = () => {
               </button>
             )}
             <label
-              className="checkbox-label"
-              style={{ fontSize: 11, color: 'var(--text-muted)' }}
+              className="checkbox-label text-xs muted"
               title="Automatically start timer when metronome starts"
             >
               <input
@@ -2048,18 +2036,18 @@ export const App: React.FC = () => {
             </>
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             This library appears to be open on another computer:
           </p>
           <div className="detail-card">
             <div>
               <strong>Computer:</strong> {lockPrompt.lock.hostname} ({lockPrompt.lock.platform})
             </div>
-            <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            <div className="muted text-xs mt-1">
               Last active: {new Date(lockPrompt.lock.refreshedAt).toLocaleString()}
             </div>
           </div>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          <p className="muted text-sm modal-copy">
             Opening the same library on two computers at once is not supported. Close the app on
             the other computer first, or open anyway if it crashed.
           </p>
@@ -2083,12 +2071,12 @@ export const App: React.FC = () => {
             </button>
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             The library at <code>{newerSchemaPrompt.libraryPath}</code> uses schema version{' '}
             <strong>{newerSchemaPrompt.foundVersion}</strong>, which is newer than this version
             of guitar-toolbox supports.
           </p>
-          <p className="muted" style={{ margin: 0 }}>
+          <p className="muted modal-copy">
             To protect your data, no changes were written. Please update guitar-toolbox and try
             again.
           </p>
@@ -2121,13 +2109,13 @@ export const App: React.FC = () => {
             </>
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             This exact PDF is already imported as{' '}
             <strong>{duplicateDocPrompt.originalFileName}</strong> (
             {duplicateDocPrompt.pageCount}{' '}
             {duplicateDocPrompt.pageCount === 1 ? 'page' : 'pages'}).
           </p>
-          <p className="muted" style={{ margin: 0 }}>
+          <p className="muted modal-copy">
             You can add multiple songs from the same PDF without importing another copy.
           </p>
         </Modal>
@@ -2161,7 +2149,7 @@ export const App: React.FC = () => {
             </>
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             Are you sure you want to permanently delete{' '}
             <strong>{deleteConfirmSong.title}</strong>? The imported PDF file will remain in the
             library.
@@ -2188,11 +2176,11 @@ export const App: React.FC = () => {
               </button>
             }
           >
-            <p style={{ margin: 0 }}>
+            <p className="modal-copy">
               <strong>{deleteTuningPrompt.tuning.name}</strong> cannot be deleted because it is
               used by {deleteTuningPrompt.usingSongs.length === 1 ? 'this song' : 'these songs'}:
             </p>
-            <ul className="banner-list" style={{ margin: 0 }}>
+            <ul className="banner-list modal-copy">
               {deleteTuningPrompt.usingSongs.map((song) => (
                 <li key={song.id}>
                   {song.title}
@@ -2200,7 +2188,7 @@ export const App: React.FC = () => {
                 </li>
               ))}
             </ul>
-            <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+            <p className="muted text-sm modal-copy">
               Change {deleteTuningPrompt.usingSongs.length === 1 ? 'its' : 'their'} tuning first.
             </p>
           </Modal>
@@ -2233,7 +2221,7 @@ export const App: React.FC = () => {
               </>
             }
           >
-            <p style={{ margin: 0 }}>
+            <p className="modal-copy">
               Are you sure you want to delete{' '}
               <strong>{deleteTuningPrompt.tuning.name}</strong> (
               {deleteTuningPrompt.tuning.notes.join(' ')})?
@@ -2270,7 +2258,7 @@ export const App: React.FC = () => {
             </>
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             Are you sure you want to delete the preset{' '}
             <strong>{deleteConfirmPreset.name}</strong>?
           </p>
@@ -2340,11 +2328,11 @@ export const App: React.FC = () => {
             )
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             An unsaved practice session was found from{' '}
             <strong>{new Date(recoveryPrompt.savedAt).toLocaleString()}</strong>.
           </p>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
+          <p className="muted text-sm modal-copy">
             You can review and save it now, or discard it permanently.
           </p>
         </Modal>
@@ -2408,7 +2396,7 @@ export const App: React.FC = () => {
             </>
           }
         >
-          <p style={{ margin: 0 }}>
+          <p className="modal-copy">
             You have an active practice timer in this library. Save or discard the current
             session before switching to another library.
           </p>

@@ -179,11 +179,7 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
 
   if (error) {
     return (
-      <div
-        className="error-text"
-        data-testid="pdf-thumbnail-error"
-        style={{ display: 'flex', alignItems: 'center', gap: 10 }}
-      >
+      <div className="error-text row-sm" data-testid="pdf-thumbnail-error">
         <span>Thumbnails unavailable: {error}</span>
         <button
           type="button"
@@ -197,8 +193,8 @@ export const PdfThumbnailPicker: React.FC<PdfThumbnailPickerProps> = ({
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <div className="muted" style={{ fontSize: 12 }}>
+    <div className="stack-sm">
+      <div className="muted text-xs">
         Click a thumbnail to set the{' '}
         <strong>{pickStage === 'start' ? 'first page' : 'last page'}</strong>, or type page numbers
         above.
