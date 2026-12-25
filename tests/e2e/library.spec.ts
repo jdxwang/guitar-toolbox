@@ -517,6 +517,7 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
     }
 
     // After discarding the session, both ways work again
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
     await page.getByTestId('timer-stop').click();
     const savePanel = page.getByTestId('practice-save-modal');
     await savePanel.getByRole('button', { name: 'Discard Session' }).click();
@@ -906,6 +907,9 @@ test('Songs in an unsaved recovery or save-panel session cannot be deleted via k
     await row('Session Song').getByText('Session Song').click();
     await page.getByTestId('timer-toggle').click();
     await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
+    // Pausing stores the time so far. Otherwise it is stored every 10 seconds.
+    await page.getByTestId('timer-toggle').click();
+    await expect(page.getByTestId('timer-toggle')).toHaveText('Resume');
     await app.close();
 
     // Reopen -> recovery prompt appears while timer is idle

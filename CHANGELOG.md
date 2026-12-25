@@ -4,6 +4,23 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+
+- **Unsaved edits:** closing or quitting the app now asks before discarding changes in the song editor or History. Reload and its shortcuts are gone from the menu.
+- **Importing:** the app shows when a PDF is being imported, and runs one import at a time.
+
+### Fixed
+
+- Reopening the library during a practice session offered to recover that same session, and saving the copy lost the rest of it.
+- Practice waiting to be saved, and unsaved sessions, were left behind if the library folder moved or its drive letter changed. They now follow the library.
+- Folders that couldn't be read made the library look empty. The app now says which folder it couldn't read, and won't delete a song unless all practice history can be read.
+- A finished import replaced the song you were editing, and saving then created a second song.
+- After adding a song with the timer running, practice still counted towards the previous song. With Save & Add Another, the timer moves to the last song once you close the editor.
+- If practice waiting to be saved clashed with a different version already in History, the app reported it as saved and dropped it. It now shows the unsaved details, so you can enter them in History or discard them.
+- Reopening the library gave no message when it failed.
+- In History, editing another record or adding a manual entry discarded a changed form without asking.
+- Clicking a song while the timer was paused saved a 0-second record for it.
+
 ## [0.3.2] - 2026-12-24
 
 ### Changed

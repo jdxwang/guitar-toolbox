@@ -289,9 +289,9 @@ describe('Library and practice data durability', () => {
     });
 
     // Clearing Library B must not affect Library A's recovery snapshot
-    await localPractice.clearRecovery(libB);
-    expect(await localPractice.loadRecovery(libB)).toBeNull();
-    const loadedA = await localPractice.loadRecovery(libA);
+    await localPractice.clearRecovery({ libraryId: 'lib-b', libraryPath: libB });
+    expect(await localPractice.loadRecovery({ libraryId: 'lib-b', libraryPath: libB })).toBeNull();
+    const loadedA = await localPractice.loadRecovery({ libraryId: 'lib-a', libraryPath: libA });
     expect(loadedA?.groupId).toBe('grp-a');
     expect(loadedA?.currentDraft?.id).toBe('draft-a');
   });

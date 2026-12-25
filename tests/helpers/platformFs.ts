@@ -67,3 +67,9 @@ export async function renameWhenReleased(from: string, to: string): Promise<void
     }
   }
 }
+
+/** Stops a folder's contents from being listed. Undo with restoreFolderAccess. */
+export async function makeFolderUnreadable(dirPath: string): Promise<void> {
+  if (isWindows) icacls(dirPath, '/deny', `${EVERYONE_SID}:(RD)`);
+  else await fs.chmod(dirPath, 0o000);
+}

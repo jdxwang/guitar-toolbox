@@ -224,8 +224,17 @@ export const PracticeDraftRecordSchema = z.object({
   tempoOrder: z.array(z.number().int().min(20).max(300)),
 });
 
+/** Identifies a library on this computer. The ID stays the same if the folder moves. */
+export const LibraryRefSchema = z.object({
+  libraryId: SafeIdSchema,
+  libraryPath: z.string().min(1),
+});
+export type LibraryRef = z.infer<typeof LibraryRefSchema>;
+
 export const RecoverySnapshotSchema = z.object({
   schemaVersion: z.literal(1),
+  // Missing in snapshots from v0.3.2 and earlier, which are matched by path instead
+  libraryId: SafeIdSchema.optional(),
   libraryPath: z.string().min(1),
   savedAt: z.string().datetime(),
   groupId: SafeIdSchema,

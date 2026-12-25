@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatUserError } from '../../core/errorFormat';
 import type { SavePracticeRecordInput } from '../../core/ipc';
 import { clampBpm } from '../../core/metronome';
 import {
@@ -140,7 +141,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
     try {
       await onSave(inputs);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save practice session.');
+      setError(formatUserError(err, 'Failed to save practice session.'));
     } finally {
       setSaving(false);
     }

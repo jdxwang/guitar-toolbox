@@ -5,6 +5,7 @@ import type {
   DocumentRecord,
   LibraryLock,
   LibraryMeta,
+  LibraryRef,
   LibrarySettings,
   MetronomePreset,
   PracticeRecord,
@@ -20,6 +21,7 @@ import {
   MutedBarsConfigSchema,
   PdfAttachmentSchema,
   PracticeActivitySchema,
+  PracticeRecordSchema,
   SafeIdSchema,
   SectionSchema,
   SongKeySchema,
@@ -31,6 +33,8 @@ import type { RecoverySnapshot } from './practiceTracker';
 export interface DamagedFileReport {
   relativePath: string;
   reason: string;
+  /** Set when a whole folder could not be listed, so its files are missing from the library */
+  isFolder?: boolean;
 }
 
 export interface BackupWarning {
@@ -142,16 +146,25 @@ export const UpdatePracticeRecordInputSchema = SavePracticeRecordInputSchema.ext
 });
 export type UpdatePracticeRecordInput = z.infer<typeof UpdatePracticeRecordInputSchema>;
 
-export interface SavePracticeRecordsResult {
+export const PracticeRecordVersionSchema = PracticeRecordSchema.pick({ id: true, revision: true });
+export type PracticeRecordVersion = z.infer<typeof PracticeRecordVersionSchema>;
+
+/** Practice records held on this computer because they aren't in the library */
+export interface PendingPracticeStatus {
+  /** Records that are still retried */
+  pendingCount: number;
+  /** Records the library holds a different version of, which can only be discarded */
+  conflicts: PracticeRecord[];
+}
+
+export interface SavePracticeRecordsResult extends PendingPracticeStatus {
   status: 'saved' | 'queued';
   records: PracticeRecord[];
-  pendingCount: number;
   errorMessage?: string;
 }
 
-export interface FlushPendingPracticeResult {
+export interface FlushPendingPracticeResult extends PendingPracticeStatus {
   flushedCount: number;
-  pendingCount: number;
   practiceRecords?: PracticeRecord[];
   lastPractisedBpmBySongId?: Record<string, number>;
   songIdsWithHistory?: string[];
@@ -187,6 +200,8 @@ export interface GuitarToolboxApi {
   retryLoadSettings: () => Promise<LibraryState>;
   resetSettings: () => Promise<{ state: LibraryState; backupFileName: string | null }>;
   pickAndImportPdf: () => Promise<ImportPdfResult>;
+  /** Called once a PDF has been picked and its import begins */
+  onImportStarted: (listener: () => void) => () => void;
   importPdfFromPath?: (sourceFilePath: string) => Promise<ImportPdfResult>;
   readDocumentPdfBytes: (documentId: string) => Promise<Uint8Array>;
   getDocumentPdfInfo: (documentId: string) => Promise<{ fileSize: number }>;
@@ -196,6 +211,8 @@ export interface GuitarToolboxApi {
   isFullScreen: () => Promise<boolean>;
   setFullScreen: (enabled: boolean) => Promise<boolean>;
   onFullScreenChange: (listener: (isFullScreen: boolean) => void) => () => void;
+  /** Tells the main process to ask before closing, quitting or reloading */
+  setUnsavedChanges: (hasUnsavedChanges: boolean) => Promise<void>;
   onPowerSuspend: (listener: (suspendMs: number) => void) => () => void;
   createSong: (input: CreateSongInput) => Promise<SongRecord>;
   updateSong: (input: UpdateSongInput) => Promise<SongRecord>;
@@ -209,11 +226,12 @@ export interface GuitarToolboxApi {
   savePracticeRecords: (inputs: SavePracticeRecordInput[]) => Promise<SavePracticeRecordsResult>;
   updatePracticeRecord: (input: UpdatePracticeRecordInput) => Promise<SavePracticeRecordsResult>;
   deletePracticeRecord: (recordId: string) => Promise<SavePracticeRecordsResult>;
-  getPendingPracticeCount: () => Promise<number>;
+  getPendingPracticeStatus: () => Promise<PendingPracticeStatus>;
+  discardPracticeConflicts: (versions: PracticeRecordVersion[]) => Promise<PendingPracticeStatus>;
   flushPendingPractice: () => Promise<FlushPendingPracticeResult>;
-  loadRecoverySnapshot: (libraryPath?: string) => Promise<RecoverySnapshot | null>;
+  loadRecoverySnapshot: (library: LibraryRef) => Promise<RecoverySnapshot | null>;
   saveRecoverySnapshot: (snapshot: RecoverySnapshot) => Promise<void>;
-  clearRecoverySnapshot: (libraryPath?: string) => Promise<void>;
+  clearRecoverySnapshot: (library: LibraryRef) => Promise<void>;
   simulatePowerSuspend?: (suspendMs?: number) => Promise<void>;
   simulatePowerResume?: () => Promise<void>;
 }

@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { formatUserError } from '../../core/errorFormat';
 import type { SavePracticeRecordInput, UpdatePracticeRecordInput } from '../../core/ipc';
 import { clampBpm } from '../../core/metronome';
 import {
@@ -16,6 +17,7 @@ import {
   type TempoChartPoint,
 } from '../../core/progress';
 import type { PracticeRecord, SongRecord } from '../../core/schemas';
+import { useUnsavedChanges } from '../lib/unsavedChanges';
 import { Modal } from './Modal';
 import { SegmentedControl } from './SegmentedControl';
 
@@ -45,6 +47,12 @@ interface RecordFormState {
   sloppyText: string;
   comment: string;
 }
+
+/** What to do once the user agrees to discard the changed form */
+type PendingDiscardAction =
+  | { type: 'close-form' }
+  | { type: 'close-modal' }
+  | { type: 'open-form'; form: RecordFormState };
 
 function areRecordFormsEqual(a: RecordFormState, b: RecordFormState): boolean {
   return (
@@ -252,9 +260,9 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
 
   const [formState, setFormState] = useState<RecordFormState | null>(null);
   const [initialFormState, setInitialFormState] = useState<RecordFormState | null>(null);
-  const [pendingDiscardAction, setPendingDiscardAction] = useState<
-    'close-form' | 'close-modal' | null
-  >(null);
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<PendingDiscardAction | null>(
+    null
+  );
   const keepEditingBtnRef = useRef<HTMLButtonElement>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -264,10 +272,28 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
     formState && initialFormState && !areRecordFormsEqual(formState, initialFormState)
   );
 
+  useUnsavedChanges(isFormDirty);
+
+  const showForm = (form: RecordFormState) => {
+    setError(null);
+    setActiveTab('history');
+    setFormState(form);
+    setInitialFormState(form);
+  };
+
+  const requestShowForm = (form: RecordFormState) => {
+    if (saving) return;
+    if (isFormDirty) {
+      setPendingDiscardAction({ type: 'open-form', form });
+    } else {
+      showForm(form);
+    }
+  };
+
   const handleRequestCloseForm = () => {
     if (saving) return;
     if (isFormDirty) {
-      setPendingDiscardAction('close-form');
+      setPendingDiscardAction({ type: 'close-form' });
     } else {
       setFormState(null);
       setInitialFormState(null);
@@ -277,7 +303,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
   const handleRequestCloseModal = () => {
     if (saving) return;
     if (isFormDirty) {
-      setPendingDiscardAction('close-modal');
+      setPendingDiscardAction({ type: 'close-modal' });
     } else {
       onClose();
     }
@@ -306,10 +332,8 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
   }, [selectedProgressSong, records]);
 
   const openManualForm = () => {
-    setError(null);
-    setActiveTab('history');
     const firstSong = songs.find((s) => !s.archived) ?? songs[0];
-    const nextForm: RecordFormState = {
+    requestShowForm({
       mode: 'create',
       activityType: firstSong ? 'song' : 'exercise',
       songId: firstSong?.id ?? '',
@@ -321,14 +345,11 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       cleanText: '',
       sloppyText: '',
       comment: '',
-    };
-    setFormState(nextForm);
-    setInitialFormState(nextForm);
+    });
   };
 
   const openEditForm = (rec: PracticeRecord) => {
-    setError(null);
-    const nextForm: RecordFormState = {
+    requestShowForm({
       mode: 'edit',
       editingRecord: rec,
       activityType: rec.activity.type,
@@ -341,9 +362,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       cleanText: rec.bestTempos.clean !== null ? String(rec.bestTempos.clean) : '',
       sloppyText: rec.bestTempos.sloppy !== null ? String(rec.bestTempos.sloppy) : '',
       comment: rec.comment,
-    };
-    setFormState(nextForm);
-    setInitialFormState(nextForm);
+    });
   };
 
   const handleSubmitForm = async (e: React.FormEvent) => {
@@ -414,7 +433,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       setFormState(null);
       setInitialFormState(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save practice record.');
+      setError(formatUserError(err, 'Could not save practice record.'));
     } finally {
       setSaving(false);
     }
@@ -1040,8 +1059,10 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                 onClick={() => {
                   const action = pendingDiscardAction;
                   setPendingDiscardAction(null);
-                  if (action === 'close-modal') {
+                  if (action.type === 'close-modal') {
                     onClose();
+                  } else if (action.type === 'open-form') {
+                    showForm(action.form);
                   } else {
                     setFormState(null);
                     setInitialFormState(null);

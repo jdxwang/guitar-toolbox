@@ -9,6 +9,7 @@ import {
 import type { CreateSongInput, UpdateSongInput } from '../../core/ipc';
 import { getAllTunings } from '../../core/musicTheory';
 import type { CustomTuning, DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
+import { useUnsavedChanges } from '../lib/unsavedChanges';
 import { Modal } from './Modal';
 import { PdfThumbnailPicker } from './PdfThumbnailPicker';
 
@@ -18,6 +19,8 @@ interface SongEditorModalProps {
   customTunings: CustomTuning[];
   initialDocumentId?: string;
   initialSong?: SongRecord;
+  /** News from outside the form, such as a finished import */
+  notice?: string | null;
   onClose: () => void;
   onSaveCreate: (input: CreateSongInput, addAnother: boolean) => Promise<void>;
   onSaveEdit: (input: UpdateSongInput) => Promise<void>;
@@ -94,6 +97,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   customTunings,
   initialDocumentId,
   initialSong,
+  notice,
   onClose,
   onSaveCreate,
   onSaveEdit,
@@ -201,6 +205,8 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
       notes,
     ]
   );
+
+  useUnsavedChanges(isDirty);
 
   const isMissingTuning = Boolean(tuningId && !allTunings.some((t) => t.id === tuningId));
 
@@ -446,6 +452,11 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
           </>
         }
       >
+        {notice && (
+          <div className="banner banner-info banner-inline" role="status">
+            {notice}
+          </div>
+        )}
         {error && (
           <div className="banner" role="alert">
             {error}
