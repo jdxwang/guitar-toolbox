@@ -5,8 +5,10 @@ import type {
   CreateSongInput,
   LibraryState,
   OpenLibraryResult,
+  PendingPracticeStatus,
   SaveCustomTuningInput,
   SavePracticeRecordInput,
+  SavePracticeRecordsResult,
   UpdatePracticeRecordInput,
   UpdateSongInput,
 } from '../core/ipc';
@@ -32,7 +34,9 @@ import type { TuningDefinition } from '../core/musicTheory';
 import { docPageToSongPage } from '../core/pdfReader';
 import {
   extractDraftsFromRecovery,
+  formatDisplayDate,
   formatDuration,
+  formatReadableDuration,
   PracticeTimerEngine,
   type FinalizedDraft,
   type PracticeActivity,
@@ -43,7 +47,9 @@ import { buildLastPractisedBySongId } from '../core/progress';
 import type {
   DocumentRecord,
   LibraryLock,
+  LibraryRef,
   MetronomePreset,
+  PracticeRecord,
   SongRecord,
   TimeSignature,
 } from '../core/schemas';
@@ -66,6 +72,34 @@ import { SidebarResizer } from './components/SidebarResizer';
 import { SongEditorModal } from './components/SongEditorModal';
 import { isTextEntryTarget } from './lib/keyboard';
 import { MetronomeAudioEngine, type VisualBeatState } from './lib/metronomeAudio';
+
+function toLibraryRef(library: LibraryState): LibraryRef {
+  return { libraryId: library.meta.libraryId, libraryPath: library.libraryPath };
+}
+
+/** One line with every detail that can be edited in History. */
+function describePracticeRecord(record: PracticeRecord, songs: SongRecord[]): string {
+  const { activity, bestTempos } = record;
+  let name: string;
+  if (activity.type === 'song') {
+    const song = songs.find((s) => s.id === activity.songId);
+    const section = song?.sections.find((s) => s.id === activity.sectionId);
+    name = [song?.title ?? 'Unknown song', section?.name].filter(Boolean).join(' – ');
+  } else {
+    name = activity.name;
+  }
+  if (record.deleted) return `Deletion of ${name}, ${formatDisplayDate(record.localDate)}`;
+  return [
+    `${name}, ${formatDisplayDate(record.localDate)}`,
+    formatReadableDuration(record.activeSeconds),
+    bestTempos.perfect !== null && `Perfect ${bestTempos.perfect} BPM`,
+    bestTempos.clean !== null && `Clean ${bestTempos.clean} BPM`,
+    bestTempos.sloppy !== null && `Sloppy ${bestTempos.sloppy} BPM`,
+    record.comment,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -96,10 +130,17 @@ export const App: React.FC = () => {
   const [switchLibraryPrompt, setSwitchLibraryPrompt] = useState(false);
   const [pendingSwitchAfterSave, setPendingSwitchAfterSave] = useState(false);
   const [editorState, setEditorState] = useState<
-    | { mode: 'create'; initialDocumentId?: string }
+    // lastAdded: saved with Save & Add Another, and opened once the editor closes
+    | { mode: 'create'; initialDocumentId?: string; lastAdded?: SongRecord }
     | { mode: 'edit'; song: SongRecord }
     | null
   >(null);
+  const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const importInFlightRef = useRef(false);
+  // The latest values, for code that continues after waiting on the main process
+  const libraryRef = useRef(library);
+  const editorStateRef = useRef(editorState);
   const bottomMenuBtnRef = useRef<HTMLButtonElement>(null);
   const deleteSongCancelRef = useRef<HTMLButtonElement>(null);
   const deleteTuningCancelRef = useRef<HTMLButtonElement>(null);
@@ -107,6 +148,7 @@ export const App: React.FC = () => {
   const switchLibraryCancelRef = useRef<HTMLButtonElement>(null);
   const recoverSessionBtnRef = useRef<HTMLButtonElement>(null);
   const cancelDiscardRecoveryRef = useRef<HTMLButtonElement>(null);
+  const discardConflictsCancelRef = useRef<HTMLButtonElement>(null);
 
   // UI state
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -162,6 +204,10 @@ export const App: React.FC = () => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingPracticeCount, setPendingPracticeCount] = useState(0);
   const [pendingPracticeError, setPendingPracticeError] = useState<string | null>(null);
+  const [practiceConflicts, setPracticeConflicts] = useState<PracticeRecord[]>([]);
+  const [discardConflictsPrompt, setDiscardConflictsPrompt] = useState<PracticeRecord[] | null>(
+    null
+  );
   const metronomeRunningRef = useRef(false);
   const metronomeBpmRef = useRef(metronomeConfig.bpm);
 
@@ -173,6 +219,15 @@ export const App: React.FC = () => {
     tuningId: 'standard',
     capo: 0,
   });
+
+  useEffect(() => {
+    libraryRef.current = library;
+    editorStateRef.current = editorState;
+  }, [library, editorState]);
+
+  useEffect(() => {
+    return window.guitarToolbox.onImportStarted(() => setImporting(true));
+  }, []);
 
   useEffect(() => {
     if (recoveryPrompt && confirmDiscardRecovery) {
@@ -234,6 +289,30 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const applyPendingStatus = useCallback((status: PendingPracticeStatus) => {
+    setPendingPracticeCount(status.pendingCount);
+    setPracticeConflicts(status.conflicts);
+  }, []);
+
+  const handleRetryPendingPractice = useCallback(async () => {
+    const res = await window.guitarToolbox.flushPendingPractice();
+    applyPendingStatus(res);
+    setPendingPracticeError(res.errorMessage ?? null);
+    if (res.flushedCount > 0 && res.practiceRecords) {
+      setLibrary((prev) =>
+        prev
+          ? {
+              ...prev,
+              practiceRecords: res.practiceRecords ?? prev.practiceRecords,
+              lastPractisedBpmBySongId:
+                res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
+              songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
+            }
+          : prev
+      );
+    }
+  }, [applyPendingStatus]);
+
   const handleOpenResult = useCallback((result: OpenLibraryResult) => {
     setOpenError(null);
     setMissingLibrary(null);
@@ -249,43 +328,39 @@ export const App: React.FC = () => {
       setSelectedSongId((prev) =>
         prev && result.state.songs.some((s) => s.id === prev) ? prev : null
       );
-      void window.guitarToolbox
-        .loadRecoverySnapshot(result.state.libraryPath)
-        .then((snap) => {
-          if (snap && snap.libraryPath === result.state.libraryPath) {
+      // While the timer is active, the snapshot is a copy of the session still in progress
+      if (timerEngineRef.current.getStatus() === 'idle') {
+        const openedRef = toLibraryRef(result.state);
+        void window.guitarToolbox
+          .loadRecoverySnapshot(openedRef)
+          .then(async (snap) => {
+            if (timerEngineRef.current.getStatus() !== 'idle') return;
+            if (snap && extractDraftsFromRecovery(snap).length === 0) {
+              setRecoveryPrompt(null);
+              await window.guitarToolbox.clearRecoverySnapshot(openedRef);
+              return;
+            }
             setRecoveryPrompt(snap);
-          } else {
-            setRecoveryPrompt(null);
-          }
-        })
-        .catch(() => {});
+          })
+          .catch(() => {});
+      }
       void window.guitarToolbox
-        .getPendingPracticeCount()
-        .then((count) => {
-          setPendingPracticeCount(count);
-          if (count > 0) {
-            void window.guitarToolbox.flushPendingPractice().then((res) => {
-              setPendingPracticeCount(res.pendingCount);
-              if (res.flushedCount > 0 && res.practiceRecords) {
-                setLibrary((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        practiceRecords: res.practiceRecords ?? prev.practiceRecords,
-                        lastPractisedBpmBySongId:
-                          res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
-                        songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
-                      }
-                    : prev
-                );
-              }
-            });
-          }
+        .getPendingPracticeStatus()
+        .then(async (status) => {
+          applyPendingStatus(status);
+          if (status.pendingCount > 0) await handleRetryPendingPractice();
         })
         .catch(() => {});
       return;
     }
+    // With a library open, the welcome screen is hidden, so use the banner instead
+    const isLibraryOpen = libraryRef.current !== null;
+    const showOpenError = isLibraryOpen ? setActionError : setOpenError;
     if (result.status === 'not_found') {
+      if (isLibraryOpen) {
+        setActionError(`Could not reopen the library. ${result.reason}`);
+        return;
+      }
       setMissingLibrary({ libraryPath: result.libraryPath, reason: result.reason });
       return;
     }
@@ -301,13 +376,13 @@ export const App: React.FC = () => {
       return;
     }
     if (result.status === 'inside_git_repo') {
-      setOpenError(
+      showOpenError(
         'The chosen library folder is inside a Git repository. Choose a folder outside any Git repository so private PDFs and practice data are never committed.'
       );
       return;
     }
-    setOpenError(result.message);
-  }, []);
+    showOpenError(result.message);
+  }, [applyPendingStatus, handleRetryPendingPractice]);
 
   const openLibraryPath = useCallback(
     async (
@@ -405,12 +480,17 @@ export const App: React.FC = () => {
     [selectedSongId, selectedSectionId]
   );
 
-  const persistRecoveryNow = useCallback((libPath: string | null) => {
-    if (!libPath) return;
-    const snap = timerEngineRef.current.exportRecoverySnapshot(libPath, Date.now());
+  const persistRecoveryNow = useCallback((lib: LibraryState | null) => {
+    if (!lib) return;
+    const snap = timerEngineRef.current.exportRecoverySnapshot(toLibraryRef(lib), Date.now());
     if (snap) {
       void window.guitarToolbox.saveRecoverySnapshot(snap).catch(() => {});
     }
+  }, []);
+
+  const clearRecovery = useCallback(async (lib: LibraryState | null) => {
+    if (!lib) return;
+    await window.guitarToolbox.clearRecoverySnapshot(toLibraryRef(lib)).catch(() => {});
   }, []);
 
   const handleToggleTimer = useCallback(() => {
@@ -421,13 +501,13 @@ export const App: React.FC = () => {
       timer.pause(now);
       setTimerStatus('paused');
       setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
-      persistRecoveryNow(library.libraryPath);
+      persistRecoveryNow(library);
     } else {
       const bpm = metronomeRunningRef.current ? metronomeBpmRef.current : null;
       timer.start(getCurrentActivity(), now, bpm);
       setTimerStatus('running');
       setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
-      persistRecoveryNow(library.libraryPath);
+      persistRecoveryNow(library);
     }
   }, [library, getCurrentActivity, persistRecoveryNow]);
 
@@ -440,9 +520,9 @@ export const App: React.FC = () => {
     if (drafts.length > 0) {
       setSavePanelDrafts({ drafts, isRecovery: false });
     } else {
-      void window.guitarToolbox.clearRecoverySnapshot(library?.libraryPath).catch(() => {});
+      void clearRecovery(library);
     }
-  }, [library]);
+  }, [library, clearRecovery]);
 
   const handleChangeBpm = useCallback((nextBpm: number) => {
     const clamped = clampBpm(nextBpm);
@@ -470,7 +550,7 @@ export const App: React.FC = () => {
         timerEngineRef.current.start(getCurrentActivity(), now, metronomeBpmRef.current);
         setTimerStatus('running');
         setTimerDisplaySeconds(0);
-        persistRecoveryNow(library.libraryPath);
+        persistRecoveryNow(library);
       }
       void engine.start();
     }
@@ -640,7 +720,7 @@ export const App: React.FC = () => {
       }
     }, 250);
     const recoveryInterval = window.setInterval(() => {
-      persistRecoveryNow(library.libraryPath);
+      persistRecoveryNow(library);
     }, 10_000);
     return () => {
       window.clearInterval(displayInterval);
@@ -656,29 +736,10 @@ export const App: React.FC = () => {
         timer.pauseForSleep(suspendMs);
         setTimerStatus('paused');
         setTimerDisplaySeconds(timer.getTotalActiveSeconds(suspendMs));
-        persistRecoveryNow(library?.libraryPath ?? null);
+        persistRecoveryNow(library);
       }
     });
   }, [library, persistRecoveryNow]);
-
-  const handleRetryPendingPractice = useCallback(async () => {
-    const res = await window.guitarToolbox.flushPendingPractice();
-    setPendingPracticeCount(res.pendingCount);
-    setPendingPracticeError(res.errorMessage ?? null);
-    if (res.flushedCount > 0 && res.practiceRecords) {
-      setLibrary((prev) =>
-        prev
-          ? {
-              ...prev,
-              practiceRecords: res.practiceRecords ?? prev.practiceRecords,
-              lastPractisedBpmBySongId:
-                res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
-              songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
-            }
-          : prev
-      );
-    }
-  }, []);
 
   // Retry queued practice records every 5 seconds while disconnected (skip while read-only)
   useEffect(() => {
@@ -690,8 +751,8 @@ export const App: React.FC = () => {
   }, [pendingPracticeCount, library, handleRetryPendingPractice]);
 
   const applyPracticeSaveResult = useCallback(
-    (res: { status: 'saved' | 'queued'; records: LibraryState['practiceRecords']; pendingCount: number; errorMessage?: string }) => {
-      setPendingPracticeCount(res.pendingCount);
+    (res: SavePracticeRecordsResult) => {
+      applyPendingStatus(res);
       setPendingPracticeError(res.status === 'queued' ? (res.errorMessage ?? 'Library folder unreachable.') : null);
       if (res.status === 'saved') {
         const songIds = new Set<string>();
@@ -729,7 +790,7 @@ export const App: React.FC = () => {
         );
       }
     },
-    []
+    [applyPendingStatus]
   );
 
   const performSwitchLibrary = useCallback(async () => {
@@ -745,6 +806,8 @@ export const App: React.FC = () => {
     setPendingSwitchAfterSave(false);
     setPendingPracticeCount(0);
     setPendingPracticeError(null);
+    setPracticeConflicts([]);
+    setImportNotice(null);
     await window.guitarToolbox.closeLibrary();
     setLibrary(null);
     setSelectedSongId(null);
@@ -755,22 +818,22 @@ export const App: React.FC = () => {
     async (inputs: SavePracticeRecordInput[]) => {
       const res = await window.guitarToolbox.savePracticeRecords(inputs);
       applyPracticeSaveResult(res);
-      await window.guitarToolbox.clearRecoverySnapshot(library?.libraryPath).catch(() => {});
+      await clearRecovery(library);
       setSavePanelDrafts(null);
       if (pendingSwitchAfterSave) {
         await performSwitchLibrary();
       }
     },
-    [applyPracticeSaveResult, library, pendingSwitchAfterSave, performSwitchLibrary]
+    [applyPracticeSaveResult, clearRecovery, library, pendingSwitchAfterSave, performSwitchLibrary]
   );
 
   const handleDiscardSession = useCallback(() => {
     setSavePanelDrafts(null);
-    void window.guitarToolbox.clearRecoverySnapshot(library?.libraryPath).catch(() => {});
+    void clearRecovery(library);
     if (pendingSwitchAfterSave) {
       void performSwitchLibrary();
     }
-  }, [library, pendingSwitchAfterSave, performSwitchLibrary]);
+  }, [clearRecovery, library, pendingSwitchAfterSave, performSwitchLibrary]);
 
   const handleCreateManualRecord = useCallback(
     async (input: SavePracticeRecordInput) => {
@@ -857,6 +920,27 @@ export const App: React.FC = () => {
     }
   }, [deleteConfirmPreset, handleDeletePreset]);
 
+  const handleConfirmDiscardConflicts = async () => {
+    if (!discardConflictsPrompt) return;
+    const versions = discardConflictsPrompt.map(({ id, revision }) => ({ id, revision }));
+    setActionError(null);
+    try {
+      applyPendingStatus(await window.guitarToolbox.discardPracticeConflicts(versions));
+    } catch (err) {
+      setActionError(formatUserError(err, 'Could not discard the unsaved practice.'));
+    } finally {
+      setDiscardConflictsPrompt(null);
+    }
+  };
+
+  const renderConflictList = (records: PracticeRecord[]) => (
+    <ul className="banner-list">
+      {records.map((rec) => (
+        <li key={`${rec.id}::${rec.revision}`}>{describePracticeRecord(rec, library?.songs ?? [])}</li>
+      ))}
+    </ul>
+  );
+
   const isReadOnly = Boolean(library?.readOnlyReason);
   const hasModalOpen = Boolean(
     editorState ||
@@ -866,6 +950,7 @@ export const App: React.FC = () => {
       deleteConfirmSong ||
       deleteTuningPrompt ||
       deleteConfirmPreset ||
+      discardConflictsPrompt ||
       switchLibraryPrompt ||
       savePanelDrafts ||
       recoveryPrompt ||
@@ -998,6 +1083,24 @@ export const App: React.FC = () => {
     [setMetronomeConfig]
   );
 
+  /** Opens a song and counts practice towards it from now on. */
+  const selectSong = useCallback(
+    (song: SongRecord) => {
+      setSelectedSongId(song.id);
+      setSelectedSectionId('');
+      applySongToMetronome(song, library);
+      applySongToFretboard(song);
+      if (timerEngineRef.current.getStatus() !== 'idle') {
+        timerEngineRef.current.switchActivity(
+          { type: 'song', songId: song.id, sectionId: null },
+          Date.now()
+        );
+        persistRecoveryNow(library);
+      }
+    },
+    [library, applySongToMetronome, applySongToFretboard, persistRecoveryNow]
+  );
+
   const selectedDocument = useMemo(() => {
     if (!library || !selectedSong) return null;
     const docId = selectedSong.attachments[0]?.documentId;
@@ -1083,39 +1186,77 @@ export const App: React.FC = () => {
     await window.guitarToolbox.setTheme(next);
   };
 
+  /** Opens the song editor without a message left over from an earlier import. */
+  const openEditor = (next: NonNullable<typeof editorState>) => {
+    setImportNotice(null);
+    setEditorState(next);
+  };
+
+  const handleAddSongFromExistingPdf = () => {
+    openEditor({ mode: 'create' });
+  };
+
   const handleImportPdf = async () => {
+    if (importInFlightRef.current) return;
+    importInFlightRef.current = true;
+    const libraryId = library?.meta.libraryId;
     setActionError(null);
+    setImportNotice(null);
     try {
       const result = await window.guitarToolbox.pickAndImportPdf();
       if (result.status === 'cancelled') return;
+      // The import belongs to a library that is no longer open
+      if (libraryRef.current?.meta.libraryId !== libraryId) return;
+      // Leave an open editor alone, as it may have unsaved changes
+      const isEditorOpen = editorStateRef.current !== null;
       if (result.status === 'error') {
         setActionError(result.message);
         return;
       }
       if (result.status === 'duplicate') {
-        setDuplicateDocPrompt(result.existingDocument);
+        if (isEditorOpen) {
+          setImportNotice(
+            `${result.existingDocument.originalFileName} is already in this library and ready to use.`
+          );
+        } else {
+          setDuplicateDocPrompt(result.existingDocument);
+        }
         return;
       }
-      // Refresh local library state with the new document and open Song Editor
+      // Refresh local library state with the new document
       setLibrary((prev) =>
         prev ? { ...prev, documents: [...prev.documents, result.document] } : prev
       );
-      setEditorState({ mode: 'create', initialDocumentId: result.document.id });
+      if (isEditorOpen) {
+        setImportNotice(
+          `${result.document.originalFileName} has been imported and is ready to use.`
+        );
+      } else {
+        openEditor({ mode: 'create', initialDocumentId: result.document.id });
+      }
     } catch (err) {
       setActionError(formatUserError(err, 'Could not import PDF.'));
+    } finally {
+      importInFlightRef.current = false;
+      setImporting(false);
     }
   };
 
   const handleSaveCreateSong = async (input: CreateSongInput, addAnother: boolean) => {
     const created = await window.guitarToolbox.createSong(input);
     setLibrary((prev) => (prev ? { ...prev, songs: [...prev.songs, created] } : prev));
-    setSelectedSongId(created.id);
-    setSelectedSectionId('');
-    applySongToMetronome(created, library);
-    applySongToFretboard(created);
-    if (!addAnother) {
-      setEditorState(null);
+    if (addAnother) {
+      // Switching the timer now would count the time spent on the next form towards this song
+      setEditorState((prev) => (prev?.mode === 'create' ? { ...prev, lastAdded: created } : prev));
+      return;
     }
+    selectSong(created);
+    setEditorState(null);
+  };
+
+  const handleCloseEditor = () => {
+    if (editorState?.mode === 'create' && editorState.lastAdded) selectSong(editorState.lastAdded);
+    setEditorState(null);
   };
 
   const handleSaveEditSong = async (input: UpdateSongInput) => {
@@ -1134,7 +1275,7 @@ export const App: React.FC = () => {
             { type: 'song', songId: updated.id, sectionId: null },
             Date.now()
           );
-          persistRecoveryNow(library?.libraryPath ?? null);
+          persistRecoveryNow(library);
         }
       }
     }
@@ -1271,7 +1412,7 @@ export const App: React.FC = () => {
         { type: 'song', songId: selectedSong.id, sectionId: sectionId || null },
         Date.now()
       );
-      persistRecoveryNow(library?.libraryPath ?? null);
+      persistRecoveryNow(library);
     }
     if (!selectedSong || !sectionId) return;
     const sec = selectedSong.sections.find((s) => s.id === sectionId);
@@ -1287,6 +1428,10 @@ export const App: React.FC = () => {
     flushSync(() => setSidebarOpen((open) => !open));
     libraryButtonRef.current?.focus();
   };
+
+  const unreadableFolders = (library?.damagedFiles ?? [])
+    .filter((df) => df.isFolder)
+    .map((df) => df.relativePath);
 
   // Shown in one place at a time: sidebar header, reader toolbar, or top left of the main area
   const libraryButtonLabel = sidebarOpen ? 'Hide library' : 'Show library';
@@ -1327,8 +1472,9 @@ export const App: React.FC = () => {
                     type="button"
                     className="btn btn-sm btn-primary btn-add-song"
                     aria-label="Add song"
-                    title="Add song"
+                    title={importing ? 'Importing PDF…' : 'Add song'}
                     disabled={isReadOnly}
+                    aria-disabled={importing}
                     onClick={() => void handleImportPdf()}
                   >
                     {addSongIcon}
@@ -1341,13 +1487,13 @@ export const App: React.FC = () => {
                     items={[
                       {
                         label: 'Import PDF',
-                        disabled: isReadOnly,
+                        disabled: isReadOnly || importing,
                         onSelect: () => void handleImportPdf(),
                       },
                       {
                         label: 'Add Song from Existing PDF',
                         disabled: isReadOnly,
-                        onSelect: () => setEditorState({ mode: 'create' }),
+                        onSelect: handleAddSongFromExistingPdf,
                       },
                     ]}
                   >
@@ -1413,19 +1559,7 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="song-item"
-                        onClick={() => {
-                          setSelectedSongId(song.id);
-                          setSelectedSectionId('');
-                          applySongToMetronome(song, library);
-                          applySongToFretboard(song);
-                          if (timerEngineRef.current.getStatus() !== 'idle') {
-                            timerEngineRef.current.switchActivity(
-                              { type: 'song', songId: song.id, sectionId: null },
-                              Date.now()
-                            );
-                            persistRecoveryNow(library?.libraryPath ?? null);
-                          }
-                        }}
+                        onClick={() => selectSong(song)}
                       >
                         <div className="song-item-title-row">
                           <span id={titleId} className="song-item-title">{song.title}</span>
@@ -1444,7 +1578,7 @@ export const App: React.FC = () => {
                           {
                             label: 'Edit',
                             disabled: isReadOnly,
-                            onSelect: () => setEditorState({ mode: 'edit', song }),
+                            onSelect: () => openEditor({ mode: 'edit', song }),
                           },
                           {
                             label: song.archived ? 'Unarchive' : 'Archive',
@@ -1596,16 +1730,57 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {library && practiceConflicts.length > 0 && (
+            <div className="banner" role="alert" data-testid="practice-conflict-banner">
+              <div className="banner-header">
+                <span>
+                  <strong>
+                    {practiceConflicts.length}{' '}
+                    {practiceConflicts.length === 1
+                      ? 'practice change was'
+                      : 'practice changes were'}{' '}
+                    not saved
+                  </strong>{' '}
+                  because History already has a different version. To keep the details below, enter
+                  them in History. Otherwise, discard them.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setDiscardConflictsPrompt(practiceConflicts)}
+                >
+                  Discard…
+                </button>
+              </div>
+              {renderConflictList(practiceConflicts)}
+            </div>
+          )}
+
           {library && library.damagedFiles.length > 0 && (
             <div className="banner" role="alert" data-testid="damaged-files-banner">
               <div className="banner-header">
                 <span>
-                  <strong>
-                    {library.damagedFiles.length}{' '}
-                    {library.damagedFiles.length === 1 ? 'damaged file was' : 'damaged files were'}{' '}
-                    skipped
-                  </strong>{' '}
-                  and left untouched on disk. All other library files loaded normally.
+                  {unreadableFolders.length > 0 ? (
+                    <>
+                      <strong>
+                        Could not read {unreadableFolders.length === 1 ? 'a folder' : 'some folders'}{' '}
+                        in this library: {unreadableFolders.join(', ')}.
+                      </strong>{' '}
+                      Songs, PDFs or practice history may be missing here. Check the drive and
+                      folder permissions, then restart the app.
+                    </>
+                  ) : (
+                    <>
+                      <strong>
+                        {library.damagedFiles.length}{' '}
+                        {library.damagedFiles.length === 1
+                          ? 'damaged file was'
+                          : 'damaged files were'}{' '}
+                        skipped
+                      </strong>{' '}
+                      and left untouched on disk. All other library files loaded normally.
+                    </>
+                  )}
                 </span>
                 <button
                   type="button"
@@ -1627,8 +1802,29 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {importing && (
+            <div className="banner banner-info" role="status" data-testid="import-status">
+              Importing PDF…
+            </div>
+          )}
+
+          {importNotice && !editorState && (
+            <div className="banner banner-info" role="status" data-testid="import-notice">
+              <div className="banner-header">
+                <span>{importNotice}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setImportNotice(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           {actionError && (
-            <div className="banner" role="alert">
+            <div className="banner" role="alert" data-testid="action-error-banner">
               <div className="banner-header">
                 <span>{actionError}</span>
                 <button
@@ -1661,7 +1857,7 @@ export const App: React.FC = () => {
               songHasHistory={songHasHistory}
               isFullScreen={isFullScreen}
               onToggleFullScreen={handleToggleFullScreen}
-              onEditSong={() => setEditorState({ mode: 'edit', song: selectedSong })}
+              onEditSong={() => openEditor({ mode: 'edit', song: selectedSong })}
               onToggleArchive={() => void handleToggleArchive(selectedSong)}
               onRequestDelete={() => handleRequestDelete(selectedSong)}
             />
@@ -1787,6 +1983,7 @@ export const App: React.FC = () => {
                       type="button"
                       className="btn btn-primary"
                       disabled={isReadOnly}
+                      aria-disabled={importing}
                       onClick={() => void handleImportPdf()}
                     >
                       Import PDF
@@ -1796,7 +1993,7 @@ export const App: React.FC = () => {
                         type="button"
                         className="btn"
                         disabled={isReadOnly}
-                        onClick={() => setEditorState({ mode: 'create' })}
+                        onClick={handleAddSongFromExistingPdf}
                       >
                         Add Song from Existing PDF
                       </button>
@@ -1996,14 +2193,21 @@ export const App: React.FC = () => {
 
       {editorState && library && (
         <SongEditorModal
+          // Never reuse one song's fields for another
+          key={
+            editorState.mode === 'edit'
+              ? `edit-${editorState.song.id}`
+              : `create-${editorState.initialDocumentId ?? ''}`
+          }
           mode={editorState.mode}
+          notice={importNotice}
           documents={library.documents}
           customTunings={library.settings.customTunings}
           initialDocumentId={
             editorState.mode === 'create' ? editorState.initialDocumentId : undefined
           }
           initialSong={editorState.mode === 'edit' ? editorState.song : undefined}
-          onClose={() => setEditorState(null)}
+          onClose={handleCloseEditor}
           onSaveCreate={handleSaveCreateSong}
           onSaveEdit={handleSaveEditSong}
         />
@@ -2101,7 +2305,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   const docId = duplicateDocPrompt.id;
                   setDuplicateDocPrompt(null);
-                  setEditorState({ mode: 'create', initialDocumentId: docId });
+                  openEditor({ mode: 'create', initialDocumentId: docId });
                 }}
               >
                 Use Existing Copy
@@ -2229,6 +2433,42 @@ export const App: React.FC = () => {
           </Modal>
         ))}
 
+      {discardConflictsPrompt && (
+        <Modal
+          title="Discard Unsaved Practice?"
+          ariaLabel="Discard unsaved practice"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setDiscardConflictsPrompt(null)}
+          initialFocusRef={discardConflictsCancelRef}
+          testId="discard-conflicts-modal"
+          footer={
+            <>
+              <button
+                ref={discardConflictsCancelRef}
+                type="button"
+                className="btn"
+                onClick={() => setDiscardConflictsPrompt(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => void handleConfirmDiscardConflicts()}
+              >
+                Discard
+              </button>
+            </>
+          }
+        >
+          <p className="modal-copy">
+            These details will be lost. The version in History stays as it is.
+          </p>
+          {renderConflictList(discardConflictsPrompt)}
+        </Modal>
+      )}
+
       {deleteConfirmPreset && (
         <Modal
           title="Delete Preset?"
@@ -2283,9 +2523,7 @@ export const App: React.FC = () => {
                   onClick={() => {
                     setRecoveryPrompt(null);
                     setConfirmDiscardRecovery(false);
-                    void window.guitarToolbox
-                      .clearRecoverySnapshot(library.libraryPath)
-                      .catch(() => {});
+                    void clearRecovery(library);
                   }}
                 >
                   Confirm Discard
@@ -2362,11 +2600,10 @@ export const App: React.FC = () => {
                 type="button"
                 className="btn btn-danger"
                 onClick={() => {
-                  const libPath = library.libraryPath;
                   if (timerEngineRef.current.getStatus() !== 'idle') {
                     timerEngineRef.current.stop(Date.now());
                   }
-                  void window.guitarToolbox.clearRecoverySnapshot(libPath).catch(() => {});
+                  void clearRecovery(library);
                   void performSwitchLibrary();
                 }}
               >
@@ -2384,9 +2621,7 @@ export const App: React.FC = () => {
                     setPendingSwitchAfterSave(true);
                     setSavePanelDrafts({ drafts, isRecovery: false });
                   } else {
-                    void window.guitarToolbox
-                      .clearRecoverySnapshot(library.libraryPath)
-                      .catch(() => {});
+                    void clearRecovery(library);
                     void performSwitchLibrary();
                   }
                 }}

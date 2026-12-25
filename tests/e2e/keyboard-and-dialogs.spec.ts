@@ -129,6 +129,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await expect(sectionSelect).toHaveValue('sec-solo');
 
     // Stop timer -> Save Practice Session modal opens with ONLY 1 record (Solo)
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
     await page.getByTestId('timer-stop').click();
     const saveModal = page.getByTestId('practice-save-modal');
     await expect(saveModal).toBeVisible();
@@ -158,6 +159,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     // Uncheck Auto and stop/discard the timer that Auto started
     await autoCheckbox.click();
     await expect(autoCheckbox).not.toBeChecked();
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
     await page.getByTestId('timer-stop').click();
     await saveModal.getByRole('button', { name: 'Discard Session' }).click();
     await saveModal.getByRole('button', { name: 'Confirm Discard All' }).click();
@@ -313,6 +315,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await expect(switchDialog).not.toBeVisible();
     await expect(menuBtn).toBeFocused();
     // Stop timer & discard
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
     await page.getByTestId('timer-stop').click();
     await saveModal.getByRole('button', { name: 'Discard Session' }).click();
     await saveModal.getByRole('button', { name: 'Confirm Discard All' }).click();

@@ -92,6 +92,20 @@ export interface DailyBackupResult {
   issues: DamagedFileReport[];
 }
 
+/** A record's ID and revision are already on disk with different content, so nothing was written. */
+export class PracticeRecordConflictError extends Error {
+  constructor(readonly conflictingKeys: ReadonlySet<string>) {
+    super(
+      'This practice was already saved with different details, so it was not saved again. Check History, then edit the saved record or discard this copy.'
+    );
+    this.name = 'PracticeRecordConflictError';
+  }
+}
+
+export function getPracticeRecordKey(record: PracticeRecord): string {
+  return `${record.id}::${record.revision}`;
+}
+
 export class LibraryStore {
   private readonly deviceId: string;
   private state: LibraryState | null = null;
@@ -1001,10 +1015,18 @@ export class LibraryStore {
 
     // Re-check sessions on disk to make sure no practice records exist
     const historyCheck = await scanPracticeHistory(state.libraryPath);
-    state.songIdsWithHistory = Array.from(historyCheck.songIds);
+    const fullyRead = historyCheck.damaged.length === 0 && historyCheck.newerVersion === null;
+    if (fullyRead) {
+      state.songIdsWithHistory = Array.from(historyCheck.songIds);
+    }
     if (historyCheck.songIds.has(safeId)) {
       throw new Error(
         'This song has practice history and cannot be permanently deleted. Archive it instead.'
+      );
+    }
+    if (!fullyRead) {
+      throw new Error(
+        'Some practice history could not be read, so this song may have been practised and cannot be permanently deleted. Archive it instead.'
       );
     }
 
@@ -1363,7 +1385,8 @@ export class LibraryStore {
   /**
    * Appends practice records to this computer's own sessions/<deviceId>/YYYY-MM.jsonl file.
    * Safe against truncated trailing lines (always starts on a new line) and idempotent on
-   * (id, revision) so retries after a network drop never write duplicates.
+   * (id, revision) so retries after a network drop never write duplicates. Throws
+   * PracticeRecordConflictError if a saved record has the same key but different content.
    */
   async appendPracticeRecords(records: readonly PracticeRecord[]): Promise<PracticeRecord[]> {
     const state = await this.requireWritableStateVerified();
@@ -1388,12 +1411,23 @@ export class LibraryStore {
       }
     }
 
+    // Check every month file before writing to any, so a conflict leaves them all untouched
+    const appends: PendingJsonlAppend[] = [];
+    const conflictingKeys = new Set<string>();
     for (const [monthKey, monthRecords] of byMonth.entries()) {
-      await appendJsonlRecordsIdempotent(
+      const append = await prepareJsonlAppend(
         state.libraryPath,
         ['sessions', this.deviceId, `${monthKey}.jsonl`],
         monthRecords
       );
+      for (const key of append.conflictingKeys) conflictingKeys.add(key);
+      appends.push(append);
+    }
+    if (conflictingKeys.size > 0) {
+      throw new PracticeRecordConflictError(conflictingKeys);
+    }
+    for (const append of appends) {
+      await writeJsonlAppend(state.libraryPath, append);
     }
 
     // Merge into in-memory state
@@ -1421,6 +1455,18 @@ export async function findContainingGitRepo(targetPath: string): Promise<string 
     }
     current = parent;
   }
+}
+
+function describeUnreadableFolder(relativePath: string, err: unknown): DamagedFileReport {
+  return {
+    relativePath,
+    reason: `The folder could not be read: ${err instanceof Error ? err.message : String(err)}`,
+    isFolder: true,
+  };
+}
+
+function isMissingError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException | null)?.code === 'ENOENT';
 }
 
 async function loadJsonDirectory<T extends { id: string }>(
@@ -1454,7 +1500,8 @@ async function loadJsonDirectory<T extends { id: string }>(
   let entries: string[];
   try {
     entries = await fs.readdir(dirPath);
-  } catch {
+  } catch (err) {
+    if (!isMissingError(err)) damaged.push(describeUnreadableFolder(subdir, err));
     return { records, damaged, newerVersion };
   }
 
@@ -1498,11 +1545,22 @@ async function loadJsonDirectory<T extends { id: string }>(
   return { records, damaged, newerVersion };
 }
 
-async function appendJsonlRecordsIdempotent(
+/** Compares what the user saved. updatedAt changes on every retry, so it is left out. */
+function getPracticeRecordContent(record: PracticeRecord): string {
+  return JSON.stringify({ ...PracticeRecordSchema.parse(record), updatedAt: undefined });
+}
+
+interface PendingJsonlAppend {
+  relativeSegments: readonly string[];
+  payload: string | null;
+  conflictingKeys: string[];
+}
+
+async function prepareJsonlAppend(
   libraryPath: string,
   relativeSegments: readonly string[],
   records: readonly PracticeRecord[]
-): Promise<void> {
+): Promise<PendingJsonlAppend> {
   let existingText = '';
   let fileExists = false;
   try {
@@ -1515,7 +1573,7 @@ async function appendJsonlRecordsIdempotent(
     }
   }
 
-  const existingKeys = new Set<string>();
+  const existingContents = new Map<string, Set<string>>();
   if (fileExists && existingText.length > 0) {
     for (const line of existingText.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -1523,7 +1581,10 @@ async function appendJsonlRecordsIdempotent(
       try {
         const parsed = PracticeRecordSchema.safeParse(JSON.parse(trimmed));
         if (parsed.success) {
-          existingKeys.add(`${parsed.data.id}::${parsed.data.revision}`);
+          const key = getPracticeRecordKey(parsed.data);
+          const contents = existingContents.get(key) ?? new Set<string>();
+          contents.add(getPracticeRecordContent(parsed.data));
+          existingContents.set(key, contents);
         }
       } catch {
         // Leave corrupt lines untouched
@@ -1531,9 +1592,15 @@ async function appendJsonlRecordsIdempotent(
     }
   }
 
-  const toWrite = records.filter((r) => !existingKeys.has(`${r.id}::${r.revision}`));
+  const conflictingKeys = records
+    .filter((r) => {
+      const contents = existingContents.get(getPracticeRecordKey(r));
+      return contents !== undefined && !contents.has(getPracticeRecordContent(r));
+    })
+    .map(getPracticeRecordKey);
+  const toWrite = records.filter((r) => !existingContents.has(getPracticeRecordKey(r)));
   if (toWrite.length === 0) {
-    return;
+    return { relativeSegments, payload: null, conflictingKeys };
   }
 
   const needsLeadingNewline =
@@ -1542,10 +1609,14 @@ async function appendJsonlRecordsIdempotent(
     (needsLeadingNewline ? '\n' : '') +
     toWrite.map((r) => JSON.stringify(r)).join('\n') +
     '\n';
+  return { relativeSegments, payload, conflictingKeys };
+}
 
-  const handle = await openLibraryFileAppend(libraryPath, relativeSegments);
+async function writeJsonlAppend(libraryPath: string, append: PendingJsonlAppend): Promise<void> {
+  if (append.payload === null) return;
+  const handle = await openLibraryFileAppend(libraryPath, append.relativeSegments);
   try {
-    await handle.writeFile(payload, 'utf8');
+    await handle.writeFile(append.payload, 'utf8');
     await handle.sync();
   } finally {
     await handle.close();
@@ -1985,7 +2056,8 @@ async function scanPracticeHistory(libraryPath: string): Promise<{
   let deviceDirs: string[];
   try {
     deviceDirs = await fs.readdir(sessionsDir);
-  } catch {
+  } catch (err) {
+    if (!isMissingError(err)) damaged.push(describeUnreadableFolder('sessions', err));
     return {
       records: [],
       songIds: new Set(),
@@ -2013,12 +2085,27 @@ async function scanPracticeHistory(libraryPath: string): Promise<{
     let stat;
     try {
       stat = await fs.lstat(devicePath);
-    } catch {
+    } catch (err) {
+      if (!isMissingError(err)) {
+        damaged.push(
+          describeUnreadableFolder(toPosixRelativePath('sessions', deviceDir), err)
+        );
+      }
       continue;
     }
     if (!stat.isDirectory()) continue;
 
-    const files = await fs.readdir(devicePath);
+    let files: string[];
+    try {
+      files = await fs.readdir(devicePath);
+    } catch (err) {
+      if (!isMissingError(err)) {
+        damaged.push(
+          describeUnreadableFolder(toPosixRelativePath('sessions', deviceDir), err)
+        );
+      }
+      continue;
+    }
     for (const fileName of files.filter((f) => f.endsWith('.jsonl'))) {
       const relPath = toPosixRelativePath('sessions', deviceDir, fileName);
       let text: string;

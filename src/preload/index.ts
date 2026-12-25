@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   CreateSongInput,
   GuitarToolboxApi,
+  PracticeRecordVersion,
   SaveCustomTuningInput,
   SaveMetronomePresetInput,
   SavePracticeRecordInput,
@@ -9,7 +10,7 @@ import type {
   UpdateSongInput,
 } from '../core/ipc';
 import type { RecoverySnapshot } from '../core/practiceTracker';
-import type { StoredSongViewState } from '../core/schemas';
+import type { LibraryRef, StoredSongViewState } from '../core/schemas';
 
 const api: GuitarToolboxApi = {
   getAppConfig: () => ipcRenderer.invoke('app:getConfig'),
@@ -43,6 +44,13 @@ const api: GuitarToolboxApi = {
   retryLoadSettings: () => ipcRenderer.invoke('settings:retryLoad'),
   resetSettings: () => ipcRenderer.invoke('settings:reset'),
   pickAndImportPdf: () => ipcRenderer.invoke('library:pickAndImportPdf'),
+  onImportStarted: (listener: () => void) => {
+    const handler = () => listener();
+    ipcRenderer.on('library:importStarted', handler);
+    return () => {
+      ipcRenderer.removeListener('library:importStarted', handler);
+    };
+  },
   ...(process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1'
     ? {
         importPdfFromPath: (sourceFilePath: string) =>
@@ -70,6 +78,8 @@ const api: GuitarToolboxApi = {
       ipcRenderer.removeListener('window:fullScreenChanged', handler);
     };
   },
+  setUnsavedChanges: (hasUnsavedChanges: boolean) =>
+    ipcRenderer.invoke('window:setUnsavedChanges', hasUnsavedChanges),
   onPowerSuspend: (listener: (suspendMs: number) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, value: number) => listener(value);
     ipcRenderer.on('power:suspend', handler);
@@ -98,14 +108,16 @@ const api: GuitarToolboxApi = {
     ipcRenderer.invoke('practice:updateRecord', input),
   deletePracticeRecord: (recordId: string) =>
     ipcRenderer.invoke('practice:deleteRecord', recordId),
-  getPendingPracticeCount: () => ipcRenderer.invoke('practice:getPendingCount'),
+  getPendingPracticeStatus: () => ipcRenderer.invoke('practice:getPendingStatus'),
+  discardPracticeConflicts: (versions: PracticeRecordVersion[]) =>
+    ipcRenderer.invoke('practice:discardConflicts', versions),
   flushPendingPractice: () => ipcRenderer.invoke('practice:flushPending'),
-  loadRecoverySnapshot: (libraryPath?: string) =>
-    ipcRenderer.invoke('practice:loadRecovery', libraryPath),
+  loadRecoverySnapshot: (library: LibraryRef) =>
+    ipcRenderer.invoke('practice:loadRecovery', library),
   saveRecoverySnapshot: (snapshot: RecoverySnapshot) =>
     ipcRenderer.invoke('practice:saveRecovery', snapshot),
-  clearRecoverySnapshot: (libraryPath?: string) =>
-    ipcRenderer.invoke('practice:clearRecovery', libraryPath),
+  clearRecoverySnapshot: (library: LibraryRef) =>
+    ipcRenderer.invoke('practice:clearRecovery', library),
 };
 
 contextBridge.exposeInMainWorld('guitarToolbox', api);

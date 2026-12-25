@@ -97,7 +97,7 @@ describe('PracticeTimerEngine core logic', () => {
     const t0 = Date.parse('2026-12-23T13:00:00Z');
 
     engine.start({ type: 'song', songId: 'song-a', sectionId: null }, t0, 88);
-    const snap = engine.exportRecoverySnapshot('/fake/lib', t0 + 18_000);
+    const snap = engine.exportRecoverySnapshot({ libraryId: 'lib-1', libraryPath: '/fake/lib' }, t0 + 18_000);
     expect(snap).not.toBeNull();
 
     const recovered = extractDraftsFromRecovery(snap!);
@@ -206,6 +206,10 @@ describe('Practice log cross-device edits, retry queue, truncated lines, and dai
       const store = new LibraryStore('device-a');
       const localPractice = new LocalPracticeStore(userDataDir);
       await store.open(libDir, { disableAutoRefresh: true });
+      const libraryRef = {
+        libraryId: store.getState()!.meta.libraryId,
+        libraryPath: libDir,
+      };
 
       const records = store.buildNewPracticeRecords([
         {
@@ -225,8 +229,8 @@ describe('Practice log cross-device edits, retry queue, truncated lines, and dai
       await expect(store.appendPracticeRecords(records)).rejects.toThrow();
 
       // Hold locally in pending queue
-      const pendingCount = await localPractice.enqueuePending(libDir, records);
-      expect(pendingCount).toBe(1);
+      await localPractice.enqueuePending(libraryRef, records);
+      expect((await localPractice.getPendingStatus(libraryRef)).pendingCount).toBe(1);
 
       // Reconnect drive
       await fs.rename(detachedDir, libDir);
@@ -235,11 +239,11 @@ describe('Practice log cross-device edits, retry queue, truncated lines, and dai
       const pending = await localPractice.loadPendingEntries();
       await store.appendPracticeRecords(pending.map((e) => e.record));
       await store.appendPracticeRecords(pending.map((e) => e.record));
-      await localPractice.removePending(
-        libDir,
-        new Set(pending.map((e) => `${e.record.id}::${e.record.revision}`))
+      await localPractice.removeReplaced(
+        libraryRef,
+        pending.map((e) => e.record)
       );
-      expect(await localPractice.getPendingCount(libDir)).toBe(0);
+      expect((await localPractice.getPendingStatus(libraryRef)).pendingCount).toBe(0);
 
       const logPath = path.join(libDir, 'sessions', 'device-a', '2026-12.jsonl');
       const lines = (await fs.readFile(logPath, 'utf8')).trim().split('\n');

@@ -1,24 +1,43 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, screen, session } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  powerMonitor,
+  protocol,
+  screen,
+  session,
+} from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
   CreateSongInputSchema,
+  PracticeRecordVersionSchema,
   SaveCustomTuningInputSchema,
   SaveMetronomePresetInputSchema,
   SavePracticeRecordInputSchema,
   UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
+  type LibraryState,
 } from '../core/ipc';
 import {
+  LibraryRefSchema,
   RecoverySnapshotSchema,
   SafeIdSchema,
   SidebarWidthSchema,
   SongViewStateSchema,
+  type LibraryRef,
   type PracticeRecord,
 } from '../core/schemas';
 import { resolveVisibleWindowBounds } from '../core/windowBounds';
-import { LibraryStore } from './storage/libraryStore';
+import { buildAppMenuTemplate } from './appMenu';
+import {
+  getPracticeRecordKey,
+  LibraryStore,
+  PracticeRecordConflictError,
+} from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
 import { LocalPracticeStore } from './storage/localPracticeStore';
 
@@ -70,6 +89,10 @@ let pendingBoundsSave: Promise<void> | null = null;
 let windowCreation: Promise<void> | null = null;
 // False until startup has registered its handlers, and again once the app is quitting
 let canReopenWindow = false;
+// Reported by the renderer while the song editor or a History form has changes
+let hasUnsavedChanges = false;
+let isSystemShuttingDown = false;
+let discardPrompt: Promise<boolean> | null = null;
 const approvedLibraryPaths = new Set<string>();
 const approvedCreatePaths = new Set<string>();
 const lockedLibraryPaths = new Set<string>();
@@ -268,6 +291,54 @@ async function getLibraryStore(): Promise<LibraryStore> {
   return libraryStore;
 }
 
+function toLibraryRef(state: LibraryState): LibraryRef {
+  return { libraryId: state.meta.libraryId, libraryPath: state.libraryPath };
+}
+
+function mustAskBeforeDiscarding(): boolean {
+  return hasUnsavedChanges && !isSystemShuttingDown && !isCleaningUp && mainWindow !== null;
+}
+
+/** Asks whether to discard unsaved edits, sharing one dialog between overlapping requests. */
+function confirmDiscardChanges(): Promise<boolean> {
+  if (!mainWindow || !mustAskBeforeDiscarding()) return Promise.resolve(true);
+  discardPrompt ??= dialog
+    .showMessageBox(mainWindow, {
+      type: 'question',
+      title: 'Discard changes?',
+      message: 'Discard changes?',
+      detail: 'You have unsaved changes. Discard them?',
+      buttons: ['Keep Editing', 'Discard'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    })
+    .then(({ response }) => {
+      const discard = response === 1;
+      if (discard) hasUnsavedChanges = false;
+      return discard;
+    })
+    .finally(() => {
+      discardPrompt = null;
+    });
+  return discardPrompt;
+}
+
+/** Lets the app close without asking, so it never holds up a shutdown. */
+function markSystemShuttingDown(): void {
+  isSystemShuttingDown = true;
+  // Another app can still cancel the shutdown, so go back to asking after a while
+  setTimeout(() => {
+    isSystemShuttingDown = false;
+  }, 60_000).unref();
+}
+
+async function reloadWindow(ignoreCache: boolean): Promise<void> {
+  if (!(await confirmDiscardChanges())) return;
+  if (ignoreCache) mainWindow?.webContents.reloadIgnoringCache();
+  else mainWindow?.webContents.reload();
+}
+
 async function createWindow(): Promise<void> {
   const cfg = await getConfigStore().load();
   const bounds = cfg.windowBounds;
@@ -305,9 +376,16 @@ async function createWindow(): Promise<void> {
     mainWindow?.show();
   });
 
-  // Persist window bounds on close
-  mainWindow.on('close', () => {
+  // Ask about unsaved edits, then persist window bounds on close
+  mainWindow.on('close', (event) => {
     if (!mainWindow) return;
+    if (mustAskBeforeDiscarding()) {
+      event.preventDefault();
+      void confirmDiscardChanges().then((discard) => {
+        if (discard) mainWindow?.close();
+      });
+      return;
+    }
     const isMaximized = mainWindow.isMaximized();
     const normalBounds = mainWindow.getNormalBounds();
     pendingBoundsSave = getConfigStore()
@@ -329,6 +407,18 @@ async function createWindow(): Promise<void> {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    hasUnsavedChanges = false;
+  });
+
+  // Windows only. Other systems report a shutdown through powerMonitor.
+  mainWindow.on('session-end', markSystemShuttingDown);
+
+  // A new page, or a crashed one, no longer holds the edits
+  mainWindow.webContents.on('did-navigate', () => {
+    hasUnsavedChanges = false;
+  });
+  mainWindow.webContents.on('render-process-gone', () => {
+    hasUnsavedChanges = false;
   });
 
   mainWindow.on('enter-full-screen', () => {
@@ -632,6 +722,7 @@ function registerIpcHandlers(): void {
       return { status: 'cancelled' as const };
     }
     const store = await getLibraryStore();
+    mainWindow?.webContents.send('library:importStarted');
     return store.importPdf(filePath);
   });
 
@@ -693,6 +784,10 @@ function registerIpcHandlers(): void {
     if (!mainWindow) return false;
     mainWindow.setFullScreen(enabled);
     return mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle('window:setUnsavedChanges', (_event, rawValue: unknown) => {
+    hasUnsavedChanges = z.boolean().parse(rawValue);
   });
 
   ipcMain.handle('song:create', async (_event, rawInput: unknown) => {
@@ -758,24 +853,30 @@ function registerIpcHandlers(): void {
       throw new Error('No library is currently open.');
     }
     const localPractice = getPracticeStore();
+    const libraryRef = toLibraryRef(state);
+    let merged: PracticeRecord[];
     try {
-      const merged = await store.appendPracticeRecords(records);
-      const pendingCount = await localPractice.getPendingCount(state.libraryPath);
-      return {
-        status: 'saved' as const,
-        records: merged,
-        pendingCount,
-      };
+      merged = await store.appendPracticeRecords(records);
     } catch (err) {
-      const pendingCount = await localPractice.enqueuePending(state.libraryPath, records);
+      // Retrying can't resolve a conflict, so report it instead of queueing
+      if (err instanceof PracticeRecordConflictError) throw err;
+      await localPractice.enqueuePending(libraryRef, records);
       return {
         status: 'queued' as const,
         records: state.practiceRecords,
-        pendingCount,
+        ...(await localPractice.getPendingStatus(libraryRef)),
         errorMessage:
           err instanceof Error ? err.message : 'Could not reach the library folder to save.',
       };
     }
+    // The records are saved, so a queue problem must not look like a failed save
+    await localPractice.removeReplaced(libraryRef, records).catch((err: unknown) => {
+      console.error('Could not remove replaced practice records from the queue:', err);
+    });
+    const queue = await localPractice
+      .getPendingStatus(libraryRef)
+      .catch(() => ({ pendingCount: 0, conflicts: [] }));
+    return { status: 'saved' as const, records: merged, ...queue };
   }
 
   ipcMain.handle('practice:saveRecords', async (_event, rawInputs: unknown) => {
@@ -799,38 +900,57 @@ function registerIpcHandlers(): void {
     return saveOrQueuePracticeRecords([record]);
   });
 
-  ipcMain.handle('practice:getPendingCount', async () => {
+  ipcMain.handle('practice:getPendingStatus', async () => {
     const store = await getLibraryStore();
-    const libraryPath = store.getState()?.libraryPath;
-    if (!libraryPath) return 0;
-    return getPracticeStore().getPendingCount(libraryPath);
+    const state = store.getState();
+    if (!state) return { pendingCount: 0, conflicts: [] };
+    return getPracticeStore().getPendingStatus(toLibraryRef(state));
+  });
+
+  ipcMain.handle('practice:discardConflicts', async (_event, rawVersions: unknown) => {
+    const versions = z.array(PracticeRecordVersionSchema).min(1).parse(rawVersions);
+    const store = await getLibraryStore();
+    const state = store.getState();
+    if (!state) {
+      throw new Error('No library is currently open.');
+    }
+    const libraryRef = toLibraryRef(state);
+    await getPracticeStore().discardConflicts(libraryRef, versions);
+    return getPracticeStore().getPendingStatus(libraryRef);
   });
 
   ipcMain.handle('practice:flushPending', async () => {
     const store = await getLibraryStore();
     const state = store.getState();
     if (!state) {
-      return { flushedCount: 0, pendingCount: 0 };
+      return { flushedCount: 0, pendingCount: 0, conflicts: [] };
     }
     const localPractice = getPracticeStore();
-    const allPending = await localPractice.loadPendingEntries();
-    const matching = allPending.filter(
-      (e) => path.resolve(e.libraryPath) === path.resolve(state.libraryPath)
-    );
+    const libraryRef = toLibraryRef(state);
+    const matching = await localPractice.loadPendingForLibrary(libraryRef);
     if (matching.length === 0) {
-      return { flushedCount: 0, pendingCount: 0 };
+      return { flushedCount: 0, ...(await localPractice.getPendingStatus(libraryRef)) };
     }
 
     try {
-      const records = matching.map((e) => e.record);
-      const merged = await store.appendPracticeRecords(records);
-      const writtenKeys = new Set(records.map((r) => `${r.id}::${r.revision}`));
-      await localPractice.removePending(state.libraryPath, writtenKeys);
-      const remaining = await localPractice.getPendingCount(state.libraryPath);
+      let records = matching.map((e) => e.record);
+      let merged: PracticeRecord[];
+      try {
+        merged = await store.appendPracticeRecords(records);
+      } catch (err) {
+        if (!(err instanceof PracticeRecordConflictError)) throw err;
+        // Save the rest. The conflicting records stay queued until the user discards them.
+        const isConflicting = (r: PracticeRecord) =>
+          err.conflictingKeys.has(getPracticeRecordKey(r));
+        await localPractice.markConflicts(libraryRef, records.filter(isConflicting));
+        records = records.filter((r) => !isConflicting(r));
+        merged = await store.appendPracticeRecords(records);
+      }
+      await localPractice.removeReplaced(libraryRef, records);
       const updatedState = store.getState();
       return {
         flushedCount: records.length,
-        pendingCount: remaining,
+        ...(await localPractice.getPendingStatus(libraryRef)),
         practiceRecords: merged,
         lastPractisedBpmBySongId: updatedState?.lastPractisedBpmBySongId ?? {},
         songIdsWithHistory: updatedState?.songIdsWithHistory ?? [],
@@ -838,18 +958,15 @@ function registerIpcHandlers(): void {
     } catch (err) {
       return {
         flushedCount: 0,
-        pendingCount: matching.length,
+        ...(await localPractice.getPendingStatus(libraryRef)),
         errorMessage:
           err instanceof Error ? err.message : 'Library folder is still unreachable.',
       };
     }
   });
 
-  ipcMain.handle('practice:loadRecovery', async (_event, rawLibraryPath?: unknown) => {
-    const requestedPath = z.string().min(1).optional().parse(rawLibraryPath);
-    const store = await getLibraryStore();
-    const targetPath = requestedPath ?? store.getState()?.libraryPath;
-    return getPracticeStore().loadRecovery(targetPath);
+  ipcMain.handle('practice:loadRecovery', async (_event, rawLibrary: unknown) => {
+    return getPracticeStore().loadRecovery(LibraryRefSchema.parse(rawLibrary));
   });
 
   ipcMain.handle('practice:saveRecovery', async (_event, rawSnapshot: unknown) => {
@@ -857,11 +974,8 @@ function registerIpcHandlers(): void {
     await getPracticeStore().saveRecovery(snapshot);
   });
 
-  ipcMain.handle('practice:clearRecovery', async (_event, rawLibraryPath?: unknown) => {
-    const requestedPath = z.string().min(1).optional().parse(rawLibraryPath);
-    const store = await getLibraryStore();
-    const targetPath = requestedPath ?? store.getState()?.libraryPath;
-    await getPracticeStore().clearRecovery(targetPath);
+  ipcMain.handle('practice:clearRecovery', async (_event, rawLibrary: unknown) => {
+    await getPracticeStore().clearRecovery(LibraryRefSchema.parse(rawLibrary));
   });
 
   if (isTestIpcEnabled()) {
@@ -907,6 +1021,15 @@ app.whenReady().then(async () => {
     callback({ cancel: !isAllowedRequestUrl(details.url) });
   });
 
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(
+      buildAppMenuTemplate({
+        isMac: process.platform === 'darwin',
+        onReload: app.isPackaged ? null : (ignoreCache) => void reloadWindow(ignoreCache),
+      })
+    )
+  );
+
   registerIpcHandlers();
   canReopenWindow = true;
   await openWindow();
@@ -914,6 +1037,9 @@ app.whenReady().then(async () => {
   powerMonitor.on('suspend', () => {
     mainWindow?.webContents.send('power:suspend', Date.now());
   });
+
+  // macOS and Linux
+  powerMonitor.on('shutdown', markSystemShuttingDown);
 
   powerMonitor.on('resume', () => {
     void libraryStore?.refreshLockOnce().catch(() => {});
@@ -927,6 +1053,14 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', (event) => {
+  // Ask first: the steps below release the library lock before the window closes
+  if (mustAskBeforeDiscarding()) {
+    event.preventDefault();
+    void confirmDiscardChanges().then((discard) => {
+      if (discard) app.quit();
+    });
+    return;
+  }
   canReopenWindow = false;
   if (isCleaningUp || !libraryStore) {
     return;

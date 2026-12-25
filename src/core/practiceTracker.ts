@@ -1,5 +1,5 @@
 import { clampBpm } from './metronome';
-import type { PracticeRecord } from './schemas';
+import type { LibraryRef, PracticeRecord } from './schemas';
 
 export type PracticeActivity = PracticeRecord['activity'];
 
@@ -27,6 +27,7 @@ export interface PracticeDraftRecord {
 
 export interface RecoverySnapshot {
   schemaVersion: 1;
+  libraryId?: string;
   libraryPath: string;
   savedAt: string;
   groupId: string;
@@ -92,6 +93,11 @@ export function finalizeDraft(draft: PracticeDraftRecord): FinalizedDraft {
     activeSeconds,
     tempoSegments,
   };
+}
+
+/** Finalizes drafts, leaving out any that round to 0 seconds. */
+function finalizePractisedDrafts(drafts: readonly PracticeDraftRecord[]): FinalizedDraft[] {
+  return drafts.map(finalizeDraft).filter((draft) => draft.activeSeconds > 0);
 }
 
 export function getHighestTempoUsed(segments: readonly TempoSegment[]): number | null {
@@ -287,7 +293,7 @@ export function extractDraftsFromRecovery(snapshot: RecoverySnapshot): Finalized
   if (snapshot.currentDraft) {
     drafts.push(snapshot.currentDraft);
   }
-  return drafts.map(finalizeDraft);
+  return finalizePractisedDrafts(drafts);
 }
 
 let fallbackIdCounter = 0;
@@ -490,17 +496,18 @@ export class PracticeTimerEngine {
     this.lastTickMs = null;
     this.currentMetronomeBpm = null;
 
-    return allDrafts.map(finalizeDraft);
+    return finalizePractisedDrafts(allDrafts);
   }
 
-  exportRecoverySnapshot(libraryPath: string, nowMs: number): RecoverySnapshot | null {
+  exportRecoverySnapshot(library: LibraryRef, nowMs: number): RecoverySnapshot | null {
     if (this.status === 'idle' || !this.groupId) return null;
     if (this.status === 'running') {
       this.tick(nowMs);
     }
     return {
       schemaVersion: 1,
-      libraryPath,
+      libraryId: library.libraryId,
+      libraryPath: library.libraryPath,
       savedAt: new Date(nowMs).toISOString(),
       groupId: this.groupId,
       completedDrafts: this.completedDrafts.map(cloneDraft),

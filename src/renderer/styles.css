@@ -322,6 +322,12 @@ textarea {
   font-size: var(--text-sm);
 }
 
+.banner-info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-bottom-color: var(--border);
+}
+
 .banner-inline {
   border-radius: var(--radius-control);
 }
@@ -517,7 +523,8 @@ textarea {
   background: var(--surface-alt);
 }
 
-.btn:disabled {
+.btn:disabled,
+.btn[aria-disabled='true'] {
   opacity: 0.5;
   cursor: not-allowed;
 }

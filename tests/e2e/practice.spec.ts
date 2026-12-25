@@ -165,9 +165,12 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     await expect(page2.getByTestId('practice-history-list')).toContainText('Perfect 115');
     await page2.getByRole('button', { name: 'Close' }).click();
 
-    // 4. Crash recovery: start timer (writes recovery.json immediately), force-close app, reopen -> recovery prompt appears
+    // 4. Crash recovery: start and pause the timer (writes a recovery file), close the app, reopen -> recovery prompt appears
     await page2.getByTestId('timer-toggle').click();
     await page2.waitForTimeout(1200);
+    // Pausing stores the time so far. Otherwise it is stored every 10 seconds.
+    await page2.getByTestId('timer-toggle').click();
+    await expect(page2.getByTestId('timer-toggle')).toHaveText('Resume');
     await app.close();
 
     app = await launchApp();
