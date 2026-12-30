@@ -131,26 +131,41 @@ export function useMetronome({
   );
 
   const applySongToMetronome = useCallback(
-    (song: SongRecord, lib: LibraryState | null) => {
+    (
+      song: SongRecord,
+      lib: LibraryState | null,
+      options?: { preserveMatchingSignature?: boolean }
+    ) => {
       const lastPractisedBpm = lib?.lastPractisedBpmBySongId[song.id] ?? null;
       const initial = resolveSongInitialMetronome(song, lastPractisedBpm);
+      const current = metronomeConfigRef.current;
+
+      const keepSavedSignature =
+        Boolean(options?.preserveMatchingSignature) &&
+        Boolean(initial.timeSignature) &&
+        initial.timeSignature!.beats === current.timeSignature.beats &&
+        initial.timeSignature!.unit === current.timeSignature.unit;
+
+      const applySignature = Boolean(initial.timeSignature) && !keepSavedSignature;
 
       if (initial.bpm !== undefined) {
         engineRef.current?.setBpm(initial.bpm);
       }
-      if (initial.timeSignature) {
+      if (applySignature && initial.timeSignature) {
         const accents = defaultAccentsForBeats(initial.timeSignature.beats);
         engineRef.current?.setTimeSignature(initial.timeSignature, 'bottom', accents);
       }
-      if (initial.bpm !== undefined || initial.timeSignature) {
+      if (initial.bpm !== undefined || applySignature) {
         setMetronomeConfig((prev) => ({
           ...prev,
           bpm: initial.bpm ?? prev.bpm,
-          timeSignature: initial.timeSignature ?? prev.timeSignature,
-          beatUnit: initial.timeSignature ? 'bottom' : prev.beatUnit,
-          accents: initial.timeSignature
-            ? defaultAccentsForBeats(initial.timeSignature.beats)
-            : prev.accents,
+          timeSignature:
+            applySignature && initial.timeSignature ? initial.timeSignature : prev.timeSignature,
+          beatUnit: applySignature ? 'bottom' : prev.beatUnit,
+          accents:
+            applySignature && initial.timeSignature
+              ? defaultAccentsForBeats(initial.timeSignature.beats)
+              : prev.accents,
         }));
       }
     },
