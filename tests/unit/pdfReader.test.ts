@@ -6,6 +6,7 @@ import {
   formatPageIndicator,
   getAdjacentSongPagesToPrepare,
   getVisibleSongPages,
+  pickActiveScrollPage,
   songPageToDocPage,
   stepSongPage,
   stepZoom,
@@ -47,10 +48,59 @@ describe('pdfReader core logic', () => {
   });
 
   it('formats page indicator strings cleanly', () => {
-    expect(formatPageIndicator(2, 6, 'single')).toBe('Page 2 of 6');
-    expect(formatPageIndicator(1, 6, 'two-page')).toBe('Pages 1–2 of 6');
-    expect(formatPageIndicator(5, 5, 'two-page')).toBe('Page 5 of 5');
-    expect(formatPageIndicator(3, 6, 'fit-width')).toBe('Page 3 of 6');
+    expect(formatPageIndicator(2, 6, 'single')).toBe('2 / 6');
+    expect(formatPageIndicator(1, 6, 'two-page')).toBe('1–2 / 6');
+    expect(formatPageIndicator(5, 5, 'two-page')).toBe('5 / 5');
+    expect(formatPageIndicator(3, 6, 'fit-width')).toBe('3 / 6');
+  });
+
+  it('picks the active scroll page even when pages are taller than the viewport', () => {
+    // 857px viewport with 2233px tall pages (each <39% visible at once)
+    const tallPages = [
+      { page: 1, top: -4500, bottom: -2267 },
+      { page: 2, top: -2251, bottom: -18 },
+      { page: 3, top: -2, bottom: 2231 },
+      { page: 4, top: 2247, bottom: 4480 },
+    ];
+    expect(pickActiveScrollPage(tallPages, 857)).toBe(3);
+
+    // Gap between pages straddles anchor line -> picks nearest page
+    const gapAtAnchor = [
+      { page: 1, top: -500, bottom: 295 },
+      { page: 2, top: 311, bottom: 1100 },
+    ];
+    expect(pickActiveScrollPage(gapAtAnchor, 857)).toBe(1);
+    expect(pickActiveScrollPage([], 857)).toBeNull();
+  });
+
+  it('activates a short last page when scrolled to the bottom and keeps a pinned page while visible', () => {
+    // Short pages at 50% zoom inside an 800px viewport: page 5 crosses 35% (280px), page 6 sits below it
+    const shortPages = [
+      { page: 4, top: -450, bottom: -30 },
+      { page: 5, top: -14, bottom: 406 },
+      { page: 6, top: 422, bottom: 842 },
+    ];
+    expect(pickActiveScrollPage(shortPages, 800, { atBottom: false, scrollTop: 1200 })).toBe(5);
+    expect(pickActiveScrollPage(shortPages, 800, { atBottom: true, scrollTop: 1200 })).toBe(6);
+    // At scrollTop === 0 (e.g. a 1-page or very short song that fits without scrolling), don't force last page
+    expect(pickActiveScrollPage(shortPages, 800, { atBottom: true, scrollTop: 0 })).toBe(5);
+
+    // Pinned page (reached via arrow key / section jump) stays active while still visible
+    expect(
+      pickActiveScrollPage(shortPages, 800, { atBottom: false, scrollTop: 1150, pinnedPage: 6 })
+    ).toBe(6);
+    // Once scrolled out of view, pinnedPage no longer overrides
+    expect(
+      pickActiveScrollPage(
+        [
+          { page: 4, top: 0, bottom: 420 },
+          { page: 5, top: 436, bottom: 856 },
+          { page: 6, top: 872, bottom: 1292 },
+        ],
+        800,
+        { atBottom: false, scrollTop: 500, pinnedPage: 6 }
+      )
+    ).toBe(4);
   });
 
   it('selects adjacent pages to prepare (next first, then previous)', () => {

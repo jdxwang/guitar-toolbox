@@ -208,10 +208,12 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
 
     // 4. Custom tuning appears in Song Editor and Song Info
     await page.getByTestId('fretboard-toggle').click();
+    await page.getByTestId('fretboard-more').click();
     await page.getByRole('button', { name: '+ Tuning' }).click();
     await page.getByLabel('Custom tuning name').fill('Open C');
     await page.getByLabel('Custom tuning notes').fill('C G C G C E');
     await page.getByRole('button', { name: 'Save Tuning' }).click();
+    await page.keyboard.press('Escape');
     await page.getByTestId('fretboard-toggle').click();
 
     await page.getByRole('button', { name: 'Song Info' }).click();

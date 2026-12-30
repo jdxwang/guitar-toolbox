@@ -168,7 +168,7 @@ test('Reopening the library keeps an active session, and a failed reopen says wh
     await app.close();
 
     ({ app, page } = await launch());
-    await expect(page.getByTestId('history-open')).toContainText('History (1)');
+    await expect(page.getByTestId('history-open')).toHaveAccessibleName('History (1)');
     await expect(page.getByTestId('recovery-prompt-modal')).not.toBeVisible();
     const localFiles = await fs.readdir(path.join(tmpRoot, 'userData'));
     expect(localFiles.filter((name) => name.startsWith('recovery'))).toEqual([]);
@@ -209,7 +209,7 @@ test('Queued practice and an unsaved session follow a library that moves', async
     await page.getByRole('button', { name: 'Open', exact: true }).click();
     await page.getByRole('button', { name: 'Recover Session' }).click();
     await page.getByRole('button', { name: 'Save Record' }).click();
-    await expect(page.getByTestId('history-open')).toContainText('History (2)');
+    await expect(page.getByTestId('history-open')).toHaveAccessibleName('History (2)');
     await expect(page.getByTestId('pending-practice-banner')).not.toBeVisible();
   } finally {
     await app.close();
@@ -246,7 +246,7 @@ test('Adding a song moves the timer to it, and songs only clicked while paused a
     await expect(page.getByTestId('practice-draft-row-1')).toContainText('New Song');
     await expect(page.getByTestId('practice-draft-row-2')).not.toBeVisible();
     await page.getByRole('button', { name: 'Save All (2)' }).click();
-    await expect(page.getByTestId('history-open')).toContainText('History (2)');
+    await expect(page.getByTestId('history-open')).toHaveAccessibleName('History (2)');
     const records = await page.evaluate(async () => {
       const result = await window.guitarToolbox.reloadLibrary();
       if (result.status !== 'opened') throw new Error(result.status);
@@ -312,7 +312,6 @@ test('A queued edit is dropped once replaced, and a conflicting one can be disca
   const waiting = () => page.getByTestId('pending-practice-banner');
   const conflict = () => page.getByTestId('practice-conflict-banner');
   const editComment = async (comment: string) => {
-    await page.getByTestId('bottom-menu-toggle').click();
     await page.getByTestId('history-open').click();
     await page.locator('.history-item').getByRole('button', { name: 'Edit' }).click();
     await page.getByLabel('Record comment').fill(comment);
@@ -322,7 +321,6 @@ test('A queued edit is dropped once replaced, and a conflicting one can be disca
   };
   try {
     await createLibrary(page, libraryDir);
-    await page.getByTestId('bottom-menu-toggle').click();
     await page.getByTestId('history-open').click();
     await page.getByRole('button', { name: '+ Manual Entry' }).click();
     await page.getByLabel('Exercise name').fill('Scales');
@@ -473,7 +471,6 @@ test('History asks before replacing a changed form', async () => {
   const { app, page } = await launch();
   try {
     await createLibrary(page, libraryDir);
-    await page.getByTestId('bottom-menu-toggle').click();
     await page.getByTestId('history-open').click();
     const manualEntry = page.getByRole('button', { name: '+ Manual Entry' });
     const comment = page.getByLabel('Record comment');
@@ -577,7 +574,6 @@ test('Closing, quitting and reloading ask only when there are unsaved edits', as
     expect(await promptCount(app)).toBe(0);
 
     // A changed History form counts too, until it is discarded in the app
-    await page.getByTestId('bottom-menu-toggle').click();
     await page.getByTestId('history-open').click();
     await page.getByRole('button', { name: '+ Manual Entry' }).click();
     await page.getByLabel('Record comment').fill('Draft');
