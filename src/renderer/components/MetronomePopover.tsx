@@ -365,8 +365,16 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                     <ActionMenu
                       label="Preset actions"
                       className="btn btn-sm mp-icon-btn"
-                      disabled={!canEditPresets || savingPreset}
+                      disabled={savingPreset}
                       items={[
+                        {
+                          label: 'Load preset',
+                          disabled: savingPreset,
+                          onSelect: () => {
+                            setPresetError(null);
+                            onLoadPreset(selectedPreset);
+                          },
+                        },
                         {
                           label: 'Update with current settings',
                           disabled: !canEditPresets || savingPreset,

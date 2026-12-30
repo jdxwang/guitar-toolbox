@@ -346,8 +346,13 @@ async function reloadWindow(ignoreCache: boolean): Promise<void> {
 }
 
 async function createWindow(): Promise<void> {
-  const cfg = await getConfigStore().load();
-  const bounds = cfg.windowBounds;
+  let bounds: LocalConfig['windowBounds'] | undefined;
+  try {
+    const cfg = await getConfigStore().load();
+    bounds = cfg.windowBounds;
+  } catch {
+    // Do not block window creation on a config read error; keep defaults in memory without overwriting disk
+  }
   const displayWorkAreas = screen.getAllDisplays().map((d) => d.workArea);
   const primaryWorkArea = screen.getPrimaryDisplay().workArea;
   const resolvedBounds = resolveVisibleWindowBounds(bounds, displayWorkAreas, primaryWorkArea);
@@ -1044,8 +1049,6 @@ app.whenReady().then(async () => {
   );
 
   registerIpcHandlers();
-  canReopenWindow = true;
-  await openWindow();
 
   powerMonitor.on('suspend', () => {
     mainWindow?.webContents.send('power:suspend', Date.now());
@@ -1058,9 +1061,21 @@ app.whenReady().then(async () => {
     void libraryStore?.refreshLockOnce().catch(() => {});
   });
 
+  canReopenWindow = true;
+  try {
+    await openWindow();
+  } catch (err) {
+    dialog.showErrorBox(
+      'Unable to start guitar-toolbox',
+      err instanceof Error ? err.message : 'An unexpected error occurred while opening the window.'
+    );
+    app.quit();
+    return;
+  }
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
-      void openWindow();
+      void openWindow().catch(() => {});
     }
   });
 });

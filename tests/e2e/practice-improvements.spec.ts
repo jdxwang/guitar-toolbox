@@ -63,7 +63,11 @@ test('Phase 4: local persistence across restart, preset update, record date move
         ],
         capo: 0,
         targetBpm: 112,
-        sections: [{ id: 'sec-bridge', name: 'Bridge', page: 2, targetBpm: 100 }],
+        timeSignature: { beats: 6, unit: 8 },
+        sections: [
+          { id: 'sec-bridge', name: 'Bridge', page: 2, targetBpm: 100 },
+          { id: 'sec-outro', name: 'Outro', page: 3, targetBpm: 105 },
+        ],
         notes: '',
       });
 
@@ -132,25 +136,37 @@ test('Phase 4: local persistence across restart, preset update, record date move
       'true'
     );
 
-    // Configure metronome: 3/4, subdivision 3, tempo 130, and test preset save + update (#15)
+    // Configure metronome: 6/8 dotted-quarter with custom beat 2 off, subdivision 3, and test preset save/load/update (#15)
     await page.getByTestId('metronome-settings-toggle').click();
-    await page.getByLabel('Beats per bar').selectOption('3');
+    await page.getByTestId('metronome-beat-unit').selectOption('dotted-quarter');
+    // Cycle beat 2 from normal -> silent (off)
+    await page.locator('.mp-beats-grid').getByRole('button', { name: /Beat 2/ }).click();
+    await expect(
+      page.locator('.mp-beats-grid').getByRole('button', { name: 'Beat 2, accent' })
+    ).toBeVisible();
     await page.getByRole('button', { name: '3 clicks per beat' }).click();
 
     // Save a preset
     await page.getByRole('button', { name: 'Save…' }).click();
-    await page.getByLabel('New preset name').fill('Waltz Triplets');
+    await page.getByLabel('New preset name').fill('Compound Triplets');
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.getByTestId('metronome-preset-select')).toContainText('Waltz Triplets');
+    await expect(page.getByTestId('metronome-preset-select')).toContainText('Compound Triplets');
 
     // Close and reopen popover: selected preset should be remembered (#15)
     await page.getByLabel('Close metronome settings').click();
+    const tempoInput = page.getByTestId('metronome-bpm-input');
+    await tempoInput.fill('130');
+    await tempoInput.press('Enter');
+
+    // Reloading the remembered preset via ⋯ -> Load preset restores its tempo
     await page.getByTestId('metronome-settings-toggle').click();
     await expect(page.getByTestId('metronome-preset-select')).not.toHaveValue('');
+    await page.getByLabel('Preset actions').click();
+    await page.getByRole('button', { name: 'Load preset' }).click();
+    await expect(tempoInput).toHaveValue('112');
 
     // Change BPM to 130 and update the preset with confirmation (#15)
     await page.getByLabel('Close metronome settings').click();
-    const tempoInput = page.getByTestId('metronome-bpm-input');
     await tempoInput.fill('130');
     await tempoInput.press('Enter');
 
@@ -158,10 +174,10 @@ test('Phase 4: local persistence across restart, preset update, record date move
     await page.getByLabel('Preset actions').click();
     await page.getByRole('button', { name: 'Update with current settings' }).click();
     await expect(page.getByTestId('update-preset-modal')).toBeVisible();
-    await expect(page.getByTestId('update-preset-modal')).toContainText('Waltz Triplets');
+    await expect(page.getByTestId('update-preset-modal')).toContainText('Compound Triplets');
     await page.getByRole('button', { name: 'Update Preset' }).click();
     await expect(page.getByTestId('metronome-preset-select')).toContainText(
-      'Waltz Triplets (130 BPM, 3/4)'
+      'Compound Triplets (130 BPM, 6/8)'
     );
     await page.getByLabel('Close metronome settings').click();
 
@@ -184,13 +200,32 @@ test('Phase 4: local persistence across restart, preset update, record date move
     // Close History
     await page.getByRole('button', { name: 'Close', exact: true }).click();
 
-    // Remove the Bridge section (has practice history -> should warn, #26)
+    // Remove the Bridge section (has saved practice history -> should warn, #26)
     await page.getByLabel('Song Info').click();
     await page.getByRole('button', { name: 'Edit Song' }).click();
-    await page.getByRole('button', { name: 'Remove' }).click();
+    await page.getByRole('button', { name: 'Remove' }).first().click();
     await expect(page.getByTestId('remove-section-confirm-modal')).toBeVisible();
     await page.getByRole('button', { name: 'Remove Section' }).click();
     await page.getByRole('button', { name: 'Save Song' }).click();
+
+    // Start timer on Outro (no saved history yet) -> removing Outro must also warn!
+    await page.getByLabel('Section', { exact: true }).selectOption('sec-outro');
+    await page.getByTestId('timer-toggle').click();
+    await page.getByRole('button', { name: 'Edit Song' }).click();
+    await page.getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByTestId('remove-section-confirm-modal')).toBeVisible();
+    await expect(page.getByTestId('remove-section-confirm-modal')).toContainText('Outro');
+    await page
+      .getByTestId('remove-section-confirm-modal')
+      .getByRole('button', { name: 'Cancel' })
+      .click();
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    // Stop and discard the short active session before restarting
+    await page.getByTestId('timer-stop').click();
+    const saveModal = page.getByTestId('practice-save-modal');
+    if (await saveModal.isVisible().catch(() => false)) {
+      await saveModal.getByRole('button', { name: 'Discard' }).click();
+    }
 
     // Reopen History -> Song Progress -> verify "Removed sections" row and chart scope (#26)
     await page.getByTestId('history-open').click();
@@ -211,11 +246,14 @@ test('Phase 4: local persistence across restart, preset update, record date move
     // Song is restored, sort order is restored, fretboard options restored
     await expect(page.getByTestId('pdf-reader')).toBeVisible();
     await expect(page.getByLabel('Sort songs')).toHaveValue('artist');
-    // D21: song's tempo (112 or last practised 94) wins over 130, while 3/4 and subdivision 3 are kept!
-    // Wait: rec-bridge (Dec 15, 88 BPM) is now the latest record for the song, so song opens at 88 BPM!
+    // D21: song's tempo (88 BPM from latest record) wins over 130, while matching 6/8 preserves dotted-quarter, custom beat 2 off, and subdivision 3!
     await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('88');
     await page.getByTestId('metronome-settings-toggle').click();
-    await expect(page.getByLabel('Beats per bar')).toHaveValue('3');
+    await expect(page.getByLabel('Beats per bar')).toHaveValue('6');
+    await expect(page.getByTestId('metronome-beat-unit')).toHaveValue('dotted-quarter');
+    await expect(
+      page.locator('.mp-beats-grid').getByRole('button', { name: 'Beat 2, accent' })
+    ).toBeVisible();
     await expect(page.getByRole('button', { name: '3 clicks per beat' })).toHaveAttribute(
       'aria-pressed',
       'true'

@@ -241,6 +241,8 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
 
     await page.getByRole('button', { name: 'Edit Song' }).click();
     await page.getByRole('button', { name: 'Remove' }).click();
+    await expect(page.getByTestId('remove-section-confirm-modal')).toBeVisible();
+    await page.getByRole('button', { name: 'Remove Section' }).click();
     await page.getByRole('button', { name: 'Save Song' }).click();
 
     await page.waitForTimeout(1100);

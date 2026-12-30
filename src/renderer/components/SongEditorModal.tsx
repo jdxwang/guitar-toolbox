@@ -19,8 +19,8 @@ interface SongEditorModalProps {
   customTunings: CustomTuning[];
   initialDocumentId?: string;
   initialSong?: SongRecord;
-  /** Section IDs on initialSong that have practice history */
-  sectionIdsWithHistory?: ReadonlySet<string>;
+  /** Returns true if the given section ID on initialSong has saved or unsaved practice history */
+  hasSectionHistory?: (sectionId: string) => boolean;
   /** News from outside the form, such as a finished import */
   notice?: string | null;
   onClose: () => void;
@@ -99,7 +99,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   customTunings,
   initialDocumentId,
   initialSong,
-  sectionIdsWithHistory,
+  hasSectionHistory,
   notice,
   onClose,
   onSaveCreate,
@@ -257,7 +257,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   };
 
   const handleRemoveSection = (id: string) => {
-    if (sectionIdsWithHistory?.has(id)) {
+    if (hasSectionHistory?.(id)) {
       const target = sections.find((s) => s.id === id) ?? null;
       if (target) {
         setConfirmRemoveSection(target);

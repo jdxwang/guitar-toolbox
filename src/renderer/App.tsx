@@ -185,10 +185,15 @@ export const App: React.FC = () => {
     capo: 0,
   });
 
-  const applySongToMetronomeRef = useRef<(song: SongRecord, lib: LibraryState | null) => void>(
-    () => {}
-  );
+  const applySongToMetronomeRef = useRef<
+    (
+      song: SongRecord,
+      lib: LibraryState | null,
+      options?: { preserveMatchingSignature?: boolean }
+    ) => void
+  >(() => {});
   const applySongToFretboardRef = useRef<(song: SongRecord) => void>(() => {});
+  const persistRecoveryNowRef = useRef<(lib: LibraryState | null) => void>(() => {});
   const autoStartTimerOnMetronomeRef = useRef<(bpm: number) => void>(() => {});
 
   const {
@@ -315,8 +320,17 @@ export const App: React.FC = () => {
         if (restored) {
           setSelectedSongId(restored.id);
           setSelectedSectionId('');
-          applySongToMetronomeRef.current(restored, result.state);
+          applySongToMetronomeRef.current(restored, result.state, {
+            preserveMatchingSignature: true,
+          });
           applySongToFretboardRef.current(restored);
+          if (timerEngineRef.current.getStatus() !== 'idle') {
+            timerEngineRef.current.switchActivity(
+              { type: 'song', songId: restored.id, sectionId: null },
+              Date.now()
+            );
+            persistRecoveryNowRef.current(result.state);
+          }
         } else {
           setSelectedSongId(null);
           setSelectedSectionId('');
@@ -488,6 +502,10 @@ export const App: React.FC = () => {
       void window.guitarToolbox.saveRecoverySnapshot(snap).catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    persistRecoveryNowRef.current = persistRecoveryNow;
+  }, [persistRecoveryNow]);
 
   const clearRecovery = useCallback(async (lib: LibraryState | null) => {
     if (!lib) return;
@@ -2080,19 +2098,35 @@ export const App: React.FC = () => {
             editorState.mode === 'create' ? editorState.initialDocumentId : undefined
           }
           initialSong={editorState.mode === 'edit' ? editorState.song : undefined}
-          sectionIdsWithHistory={
+          hasSectionHistory={
             editorState.mode === 'edit'
-              ? new Set(
-                  library.practiceRecords
-                    .filter(
+              ? (sectionId: string) => {
+                  const songId = editorState.song.id;
+                  if (
+                    library.practiceRecords.some(
                       (r) =>
                         !r.deleted &&
                         r.activity.type === 'song' &&
-                        r.activity.songId === editorState.song.id &&
-                        r.activity.sectionId !== null
+                        r.activity.songId === songId &&
+                        r.activity.sectionId === sectionId
                     )
-                    .map((r) => (r.activity.type === 'song' ? r.activity.sectionId! : ''))
-                )
+                  ) {
+                    return true;
+                  }
+                  const timer = timerEngineRef.current;
+                  return [
+                    timer.getCurrentDraft(),
+                    ...timer.getCompletedDrafts(),
+                    ...(savePanelDrafts?.drafts ?? []),
+                    recoveryPrompt?.currentDraft,
+                    ...(recoveryPrompt?.completedDrafts ?? []),
+                  ].some(
+                    (draft) =>
+                      draft?.activity.type === 'song' &&
+                      draft.activity.songId === songId &&
+                      draft.activity.sectionId === sectionId
+                  );
+                }
               : undefined
           }
           onClose={handleCloseEditor}
