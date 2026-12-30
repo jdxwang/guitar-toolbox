@@ -3,15 +3,19 @@ import { MAX_TIME_SIGNATURE_BEATS } from './constants';
 import type {
   CustomTuning,
   DocumentRecord,
+  FretboardDisplayOptions,
   LibraryLock,
   LibraryMeta,
   LibraryRef,
   LibrarySettings,
   MetronomePreset,
   PracticeRecord,
+  SavedMetronomeSetup,
+  SelectedSongRef,
   SongRecord,
   StoredSongViewState,
 } from './schemas';
+import type { SongSortBy } from './songFilter';
 import {
   AccentSoundIdSchema,
   BeatAccentSchema,
@@ -178,6 +182,10 @@ export interface AppConfigSnapshot {
   volume: number;
   startTimerWithMetronome: boolean;
   sidebarWidth: number;
+  sortBy: SongSortBy;
+  selectedSong: SelectedSongRef | null;
+  fretboardDisplay: FretboardDisplayOptions;
+  metronomeSetup: SavedMetronomeSetup | null;
 }
 
 export interface GuitarToolboxApi {
@@ -186,6 +194,10 @@ export interface GuitarToolboxApi {
   setVolume: (volume: number) => Promise<AppConfigSnapshot>;
   setStartTimerWithMetronome: (enabled: boolean) => Promise<AppConfigSnapshot>;
   setSidebarWidth: (width: number) => Promise<void>;
+  setSortBy: (sortBy: SongSortBy) => Promise<void>;
+  setSelectedSong: (selectedSong: SelectedSongRef | null) => Promise<void>;
+  setFretboardDisplay: (display: FretboardDisplayOptions) => Promise<void>;
+  setMetronomeSetup: (setup: SavedMetronomeSetup) => Promise<void>;
   chooseLibraryFolder: () => Promise<string | null>;
   chooseCreateLibraryFolder: () => Promise<string | null>;
   confirmLibraryFolder: (libraryPath: string) => Promise<boolean>;

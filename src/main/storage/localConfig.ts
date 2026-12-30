@@ -1,10 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { LocalConfigSchema, type LocalConfig } from '../../core/schemas';
+import { LocalConfigSchema, SafeIdSchema, type LocalConfig } from '../../core/schemas';
 import { writeJsonAtomic } from './atomicWrite';
 
 const CONFIG_FILENAME = 'config.json';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 export class LocalConfigStore {
   private readonly configPath: string;
@@ -29,33 +33,46 @@ export class LocalConfigStore {
       return this.cached;
     }
 
+    let rawText: string;
     try {
-      const rawText = await fs.readFile(this.configPath, 'utf8');
-      const parsed: unknown = JSON.parse(rawText);
-      const result = LocalConfigSchema.safeParse(parsed);
-      if (result.success) {
-        this.cached = result.data;
-        return this.cached;
-      }
+      rawText = await fs.readFile(this.configPath, 'utf8');
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code !== 'ENOENT') {
-        // Preserve corrupt local config for debugging before creating a fresh one
-        const backupPath = `${this.configPath}.corrupt-${Date.now()}`;
-        await fs.rename(this.configPath, backupPath).catch(() => {});
+        // Do not treat read errors (e.g. EACCES, EIO) as corruption
+        throw err;
       }
+      const fresh = LocalConfigSchema.parse({ deviceId: crypto.randomUUID() });
+      await writeJsonAtomic(this.configPath, fresh);
+      this.cached = fresh;
+      return fresh;
     }
 
-    const fresh: LocalConfig = LocalConfigSchema.parse({
-      deviceId: crypto.randomUUID(),
-      libraryPath: null,
-      theme: 'light',
-      volume: 0.8,
-      songViewState: {},
-    });
-    await writeJsonAtomic(this.configPath, fresh);
-    this.cached = fresh;
-    return fresh;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+
+    if (!isPlainObject(parsed)) {
+      // Preserve damaged JSON before resetting local config
+      const backupPath = `${this.configPath}.corrupt-${Date.now()}`;
+      await fs.rename(this.configPath, backupPath).catch(() => {});
+      const fresh = LocalConfigSchema.parse({ deviceId: crypto.randomUUID() });
+      await writeJsonAtomic(this.configPath, fresh);
+      this.cached = fresh;
+      return fresh;
+    }
+
+    const existingDeviceId = SafeIdSchema.safeParse(parsed.deviceId);
+    const deviceId = existingDeviceId.success ? existingDeviceId.data : crypto.randomUUID();
+    const config = LocalConfigSchema.parse({ ...parsed, deviceId });
+    if (!existingDeviceId.success) {
+      await writeJsonAtomic(this.configPath, config);
+    }
+    this.cached = config;
+    return config;
   }
 
   load(): Promise<LocalConfig> {
