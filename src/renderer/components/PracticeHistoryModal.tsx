@@ -7,13 +7,17 @@ import {
   formatDuration,
   formatLocalDate,
   formatReadableDuration,
+  localDateNoonIso,
+  moveStartedAtToLocalDate,
   parseDurationInput,
   type PracticeActivity,
 } from '../../core/practiceTracker';
 import {
   computePeriodTotals,
   computeSongProgress,
+  computeTempoChartLayout,
   filterPracticeHistory,
+  filterTempoChartPoints,
   type TempoChartPoint,
 } from '../../core/progress';
 import type { PracticeRecord, SongRecord } from '../../core/schemas';
@@ -88,19 +92,20 @@ function formatRecordActivity(record: PracticeRecord, songs: SongRecord[]): stri
   if (!song) return 'Unknown song';
   if (sectionId) {
     const sec = song.sections.find((s) => s.id === sectionId);
-    return sec ? `${song.title} — ${sec.name}` : song.title;
+    return sec ? `${song.title} — ${sec.name}` : `${song.title} — Removed section`;
   }
   return song.title;
 }
 
-const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null }> = ({
-  points,
-  targetBpm,
-}) => {
+const TempoChart: React.FC<{
+  points: TempoChartPoint[];
+  targetBpm: number | null;
+  emptyMessage?: string;
+}> = ({ points, targetBpm, emptyMessage }) => {
   if (points.length === 0) {
     return (
-      <div className="muted text-xs mt-2 mb-2">
-        No tempo data recorded for this song yet.
+      <div className="muted text-xs mt-2 mb-2" data-testid="tempo-chart-empty">
+        {emptyMessage ?? 'No tempo data recorded for this song yet.'}
       </div>
     );
   }
@@ -128,8 +133,8 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
   const maxY = Math.min(300, Math.ceil((rawMax + 10) / 10) * 10);
   const spanY = Math.max(20, maxY - minY);
 
-  const xAt = (idx: number) =>
-    points.length === 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
+  const layout = computeTempoChartLayout(points, plotW);
+  const xAt = (idx: number) => padL + (layout.xPositions[idx] ?? 0);
   const yAt = (bpm: number) => padT + plotH - ((bpm - minY) / spanY) * plotH;
 
   const buildPolyline = (getter: (pt: TempoChartPoint) => number | null): string => {
@@ -191,6 +196,11 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
         )}
 
         {/* Series polylines */}
+        <polyline
+          points={buildPolyline((p) => p.highestMetronomeBpm)}
+          className="chart-line-metronome"
+          fill="none"
+        />
         <polyline points={buildPolyline((p) => p.sloppy)} className="chart-line-sloppy" fill="none" />
         <polyline points={buildPolyline((p) => p.clean)} className="chart-line-clean" fill="none" />
         <polyline points={buildPolyline((p) => p.perfect)} className="chart-line-perfect" fill="none" />
@@ -201,6 +211,16 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
           const dateLabel = formatDisplayDate(pt.localDate, { relative: false });
           return (
             <g key={pt.id}>
+              {pt.highestMetronomeBpm !== null && (
+                <circle
+                  cx={cx}
+                  cy={yAt(pt.highestMetronomeBpm)}
+                  r={3}
+                  className="chart-dot-metronome"
+                >
+                  <title>{`${dateLabel}: Metronome ${pt.highestMetronomeBpm} BPM`}</title>
+                </circle>
+              )}
               {pt.sloppy !== null && (
                 <circle cx={cx} cy={yAt(pt.sloppy)} r={3.5} className="chart-dot-sloppy">
                   <title>{`${dateLabel}: Sloppy ${pt.sloppy} BPM`}</title>
@@ -220,20 +240,34 @@ const TempoChart: React.FC<{ points: TempoChartPoint[]; targetBpm: number | null
           );
         })}
 
-        {/* X axis start & end dates */}
-        <text x={padL} y={height - 6} textAnchor="start" className="chart-axis-text">
-          {points[0] ? formatDisplayDate(points[0].localDate, { relative: false }) : ''}
-        </text>
-        {points.length > 1 && (
-          <text x={width - padR} y={height - 6} textAnchor="end" className="chart-axis-text">
-            {formatDisplayDate(points[points.length - 1]!.localDate, { relative: false })}
-          </text>
-        )}
+        {/* Time-scaled X axis date labels */}
+        {layout.xTicks.map((tick, idx) => {
+          const anchor =
+            layout.xTicks.length === 1
+              ? 'middle'
+              : idx === 0
+                ? 'start'
+                : idx === layout.xTicks.length - 1
+                  ? 'end'
+                  : 'middle';
+          return (
+            <text
+              key={`xtick-${idx}-${tick.localDate}`}
+              x={padL + tick.x}
+              y={height - 6}
+              textAnchor={anchor}
+              className="chart-axis-text"
+            >
+              {formatDisplayDate(tick.localDate, { relative: false })}
+            </text>
+          );
+        })}
       </svg>
       <div className="chart-legend">
         <span className="badge badge-perfect">Perfect</span>
         <span className="badge badge-clean">Clean</span>
         <span className="badge badge-sloppy">Sloppy</span>
+        <span className="badge badge-metronome">Metronome</span>
       </div>
     </div>
   );
@@ -257,6 +291,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
   const [progressSongId, setProgressSongId] = useState<string>(
     () => initialSongId ?? songs[0]?.id ?? ''
   );
+  const [chartScope, setChartScope] = useState<string>('');
 
   const [formState, setFormState] = useState<RecordFormState | null>(null);
   const [initialFormState, setInitialFormState] = useState<RecordFormState | null>(null);
@@ -405,7 +440,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
     setSaving(true);
     try {
       if (formState.mode === 'create') {
-        const startedAt = new Date(`${formState.localDate}T12:00:00`).toISOString();
+        const startedAt = localDateNoonIso(formState.localDate);
         await onCreateManual({
           source: 'manual',
           activity,
@@ -417,12 +452,16 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
           comment: formState.comment.trim(),
         });
       } else if (formState.editingRecord) {
+        const startedAt =
+          formState.localDate !== formState.editingRecord.localDate
+            ? moveStartedAtToLocalDate(formState.editingRecord.startedAt, formState.localDate)
+            : formState.editingRecord.startedAt;
         await onUpdateRecord({
           id: formState.editingRecord.id,
           groupId: formState.editingRecord.groupId,
           source: formState.editingRecord.source,
           activity,
-          startedAt: formState.editingRecord.startedAt,
+          startedAt,
           localDate: formState.localDate,
           activeSeconds: secs,
           tempoSegments: formState.editingRecord.tempoSegments,
@@ -894,7 +933,10 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                         className="select"
                         aria-label="Select song for progress"
                         value={selectedProgressSong?.id ?? ''}
-                        onChange={(e) => setProgressSongId(e.target.value)}
+                        onChange={(e) => {
+                          setProgressSongId(e.target.value);
+                          setChartScope('');
+                        }}
                       >
                         {songs.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -1018,13 +1060,54 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                       </table>
 
                       <div className="detail-card">
-                        <div className="detail-label mb-2">
-                          Tempo Over Time
-                        </div>
-                        <TempoChart
-                          points={songProgress.tempoChartPoints}
-                          targetBpm={songProgress.targetBpm}
-                        />
+                        {(() => {
+                          const effectiveScope =
+                            chartScope === '' ||
+                            songProgress.sections.some((s) => s.sectionId === chartScope)
+                              ? chartScope
+                              : '';
+                          const scopedPoints = filterTempoChartPoints(
+                            songProgress.tempoChartPoints,
+                            effectiveScope
+                          );
+                          const scopeSection = songProgress.sections.find(
+                            (s) => s.sectionId === effectiveScope
+                          );
+                          const scopeTargetBpm =
+                            scopeSection?.targetBpm ?? songProgress.targetBpm;
+                          const emptyMessage =
+                            effectiveScope === '' && songProgress.tempoChartPoints.length > 0
+                              ? 'No whole-song tempo data yet. Choose a section above to view its tempo.'
+                              : 'No tempo data recorded for this selection yet.';
+                          return (
+                            <>
+                              <div className="tempo-chart-header mb-2">
+                                <div className="detail-label">Tempo Over Time</div>
+                                {songProgress.sections.length > 0 && (
+                                  <select
+                                    className="select select-sm"
+                                    aria-label="Chart scope"
+                                    data-testid="tempo-chart-scope-select"
+                                    value={effectiveScope}
+                                    onChange={(e) => setChartScope(e.target.value)}
+                                  >
+                                    <option value="">Whole song</option>
+                                    {songProgress.sections.map((sec) => (
+                                      <option key={sec.sectionId} value={sec.sectionId}>
+                                        {sec.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
+                              <TempoChart
+                                points={scopedPoints}
+                                targetBpm={scopeTargetBpm}
+                                emptyMessage={emptyMessage}
+                              />
+                            </>
+                          );
+                        })()}
                       </div>
                     </>
                   )}

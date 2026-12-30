@@ -2158,6 +2158,12 @@ dialog.modal-dialog::backdrop {
   border-color: var(--warn-border);
 }
 
+.badge-metronome {
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  border-color: var(--border);
+}
+
 [data-theme='dark'] .badge-perfect {
   background: #14532d;
   color: #bbf7d0;
@@ -2492,6 +2498,12 @@ dialog.modal-dialog::backdrop {
   stroke-dasharray: 3 2;
 }
 
+.chart-line-metronome {
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+}
+
 .chart-dot-perfect {
   fill: #16a34a;
 }
@@ -2502,6 +2514,17 @@ dialog.modal-dialog::backdrop {
 
 .chart-dot-sloppy {
   fill: var(--warn-border);
+}
+
+.chart-dot-metronome {
+  fill: var(--text-muted);
+}
+
+.tempo-chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .chart-legend {
