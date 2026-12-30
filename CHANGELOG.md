@@ -4,6 +4,23 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Added
+
+- **Remembered preferences:** the selected song (per library), library sort order, fretboard display options (fret count, pitch view, labels and fret window), and last metronome setup are now saved locally across restarts. On restart, the song's tempo and time signature take precedence when set, and the saved metronome setup fills in the rest.
+- **Update metronome presets:** the selected preset is remembered while the app is open, and its `⋯` menu now includes **Update with current settings** (with a confirmation naming the preset, disabled when read-only).
+
+### Changed
+
+- **Tempo Over Time chart:** sessions are now spaced to scale by date and time instead of evenly, the chart defaults to **Whole song** with a picker for each section (including removed sections), and unrated sessions with metronome tempos are drawn as a **Metronome** line with a legend entry.
+- **Removed sections:** removing a section that has practice history now warns first, and its practice time and best tempos appear under a **Removed sections** row in Song Progress so row totals always add up to the song total.
+
+### Fixed
+
+- One invalid value or bad saved song view in `config.json` no longer resets all local settings or creates a new device ID; only damaged JSON resets the file (leaving a `.corrupt-*` backup), and read errors are no longer treated as corruption.
+- Changing a practice record's date in History now moves its timestamp to that local date (keeping the local time of day) so History order, "Last Practised", starting tempo, and the chart all reflect the new date.
+- Returning to an earlier tempo during a practice session now records it as the most recent tempo so the song reopens at the tempo you finished on.
+- Loading a speed-trainer preset while the metronome is playing now begins from the trainer's start tempo and resets the bar counter instead of skipping the ramp.
+
 ## [0.3.4] - 2026-12-30
 
 ### Changed
