@@ -244,16 +244,103 @@ export const RecoverySnapshotSchema = z.object({
 
 export const SidebarWidthSchema = z.number().int().min(SIDEBAR_MIN_WIDTH).max(SIDEBAR_MAX_WIDTH);
 
+export const SongSortBySchema = z.enum(['title', 'artist', 'lastPractised']);
+
+export const SelectedSongRefSchema = z.object({
+  libraryId: SafeIdSchema,
+  songId: SafeIdSchema,
+});
+export type SelectedSongRef = z.infer<typeof SelectedSongRefSchema>;
+
+export const FretCountSchema = z.union([
+  z.literal(12),
+  z.literal(15),
+  z.literal(22),
+  z.literal(24),
+]);
+
+export const FretboardWindowWidthSchema = z.union([z.literal(4), z.literal(5), z.literal(6)]);
+
+export const DEFAULT_FRETBOARD_DISPLAY_OPTIONS = {
+  fretCount: 22 as 12 | 15 | 22 | 24,
+  pitchView: 'written' as 'written' | 'actual',
+  labelMode: 'note' as 'note' | 'interval',
+  windowEnabled: false,
+  windowStart: 0,
+  windowWidth: 5 as 4 | 5 | 6,
+};
+
+export const FretboardDisplayOptionsSchema = z.object({
+  fretCount: FretCountSchema.catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS.fretCount),
+  pitchView: z.enum(['written', 'actual']).catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS.pitchView),
+  labelMode: z.enum(['note', 'interval']).catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS.labelMode),
+  windowEnabled: z.boolean().catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS.windowEnabled),
+  windowStart: z.number().int().min(0).max(24).catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS.windowStart),
+  windowWidth: FretboardWindowWidthSchema.catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS.windowWidth),
+});
+export type FretboardDisplayOptions = z.infer<typeof FretboardDisplayOptionsSchema>;
+
+const DEFAULT_SAVED_SPEED_TRAINER = {
+  enabled: false,
+  startBpm: 80,
+  endBpm: 120,
+  stepBpm: 5,
+  barsPerStep: 4,
+  endBehavior: 'hold' as const,
+};
+
+const DEFAULT_SAVED_MUTED_BARS = {
+  enabled: false,
+  playBars: 2,
+  muteBars: 1,
+};
+
+export const SavedMetronomeSetupSchema = z.object({
+  bpm: z.number().int().min(20).max(300).catch(120),
+  timeSignature: TimeSignatureSchema.catch({ beats: 4, unit: 4 }),
+  beatUnit: MetronomeBeatUnitSchema.catch('bottom'),
+  accents: z
+    .array(BeatAccentSchema)
+    .min(1)
+    .max(MAX_TIME_SIGNATURE_BEATS)
+    .catch(['accent', 'normal', 'normal', 'normal']),
+  subdivision: MetronomeSubdivisionSchema.catch('none'),
+  countInBars: z.number().int().min(0).max(4).catch(0),
+  speedTrainer: SpeedTrainerConfigSchema.catch(DEFAULT_SAVED_SPEED_TRAINER),
+  mutedBars: MutedBarsConfigSchema.catch(DEFAULT_SAVED_MUTED_BARS),
+  clickSound: ClickSoundIdSchema.catch('woodblock'),
+  accentSound: AccentSoundIdSchema.catch('high-woodblock'),
+});
+export type SavedMetronomeSetup = z.infer<typeof SavedMetronomeSetupSchema>;
+
+const ResilientSongViewStateMapSchema = z.preprocess((val) => {
+  if (typeof val !== 'object' || val === null || Array.isArray(val)) {
+    return {};
+  }
+  const cleaned: Record<string, StoredSongViewState> = {};
+  for (const [key, entry] of Object.entries(val as Record<string, unknown>)) {
+    const parsed = SongViewStateSchema.safeParse(entry);
+    if (parsed.success) {
+      cleaned[key] = parsed.data;
+    }
+  }
+  return cleaned;
+}, z.record(z.string(), SongViewStateSchema));
+
 export const LocalConfigSchema = z.object({
   deviceId: SafeIdSchema,
-  libraryPath: z.string().min(1).nullable().default(null),
-  theme: z.enum(['light', 'dark']).default('light'),
-  volume: z.number().min(0).max(1).default(0.8),
-  startTimerWithMetronome: z.boolean().default(false),
-  // Falls back on its own if missing or invalid, so the rest of the config is kept
+  libraryPath: z.string().min(1).nullable().catch(null),
+  theme: z.enum(['light', 'dark']).catch('light'),
+  volume: z.number().min(0).max(1).catch(0.8),
+  startTimerWithMetronome: z.boolean().catch(false),
+  // Every field falls back on its own if missing or invalid, so one bad value doesn't reset the rest
   sidebarWidth: SidebarWidthSchema.catch(SIDEBAR_DEFAULT_WIDTH),
-  windowBounds: WindowBoundsSchema.optional(),
-  songViewState: z.record(z.string(), SongViewStateSchema).default({}),
+  windowBounds: WindowBoundsSchema.optional().catch(undefined),
+  songViewState: ResilientSongViewStateMapSchema.catch({}),
+  sortBy: SongSortBySchema.catch('title'),
+  selectedSong: SelectedSongRefSchema.nullable().catch(null),
+  fretboardDisplay: FretboardDisplayOptionsSchema.catch(DEFAULT_FRETBOARD_DISPLAY_OPTIONS),
+  metronomeSetup: SavedMetronomeSetupSchema.nullable().catch(null),
 });
 export type LocalConfig = z.infer<typeof LocalConfigSchema>;
 

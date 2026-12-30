@@ -10,7 +10,14 @@ import type {
   UpdateSongInput,
 } from '../core/ipc';
 import type { RecoverySnapshot } from '../core/practiceTracker';
-import type { LibraryRef, StoredSongViewState } from '../core/schemas';
+import type {
+  FretboardDisplayOptions,
+  LibraryRef,
+  SavedMetronomeSetup,
+  SelectedSongRef,
+  StoredSongViewState,
+} from '../core/schemas';
+import type { SongSortBy } from '../core/songFilter';
 
 const api: GuitarToolboxApi = {
   getAppConfig: () => ipcRenderer.invoke('app:getConfig'),
@@ -19,6 +26,13 @@ const api: GuitarToolboxApi = {
   setStartTimerWithMetronome: (enabled: boolean) =>
     ipcRenderer.invoke('app:setStartTimerWithMetronome', enabled),
   setSidebarWidth: (width: number) => ipcRenderer.invoke('app:setSidebarWidth', width),
+  setSortBy: (sortBy: SongSortBy) => ipcRenderer.invoke('app:setSortBy', sortBy),
+  setSelectedSong: (selectedSong: SelectedSongRef | null) =>
+    ipcRenderer.invoke('app:setSelectedSong', selectedSong),
+  setFretboardDisplay: (display: FretboardDisplayOptions) =>
+    ipcRenderer.invoke('app:setFretboardDisplay', display),
+  setMetronomeSetup: (setup: SavedMetronomeSetup) =>
+    ipcRenderer.invoke('app:setMetronomeSetup', setup),
   chooseLibraryFolder: () => ipcRenderer.invoke('library:chooseFolder'),
   chooseCreateLibraryFolder: () => ipcRenderer.invoke('library:chooseCreateFolder'),
   confirmLibraryFolder: (libraryPath: string) =>

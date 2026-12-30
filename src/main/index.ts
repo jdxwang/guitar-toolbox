@@ -20,15 +20,21 @@ import {
   SavePracticeRecordInputSchema,
   UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
+  type AppConfigSnapshot,
   type LibraryState,
 } from '../core/ipc';
 import {
+  FretboardDisplayOptionsSchema,
   LibraryRefSchema,
   RecoverySnapshotSchema,
   SafeIdSchema,
+  SavedMetronomeSetupSchema,
+  SelectedSongRefSchema,
   SidebarWidthSchema,
+  SongSortBySchema,
   SongViewStateSchema,
   type LibraryRef,
+  type LocalConfig,
   type PracticeRecord,
 } from '../core/schemas';
 import { resolveVisibleWindowBounds } from '../core/windowBounds';
@@ -461,46 +467,40 @@ function openWindow(): Promise<void> {
   return windowCreation;
 }
 
+function toAppConfigSnapshot(cfg: LocalConfig): AppConfigSnapshot {
+  return {
+    deviceId: cfg.deviceId,
+    libraryPath: cfg.libraryPath,
+    theme: cfg.theme,
+    volume: cfg.volume,
+    startTimerWithMetronome: cfg.startTimerWithMetronome,
+    sidebarWidth: cfg.sidebarWidth,
+    sortBy: cfg.sortBy,
+    selectedSong: cfg.selectedSong,
+    fretboardDisplay: cfg.fretboardDisplay,
+    metronomeSetup: cfg.metronomeSetup,
+  };
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getConfig', async () => {
     const cfg = await getConfigStore().load();
     if (cfg.libraryPath) {
       approveLibraryPath(cfg.libraryPath);
     }
-    return {
-      deviceId: cfg.deviceId,
-      libraryPath: cfg.libraryPath,
-      theme: cfg.theme,
-      volume: cfg.volume,
-      startTimerWithMetronome: cfg.startTimerWithMetronome,
-      sidebarWidth: cfg.sidebarWidth,
-    };
+    return toAppConfigSnapshot(cfg);
   });
 
   ipcMain.handle('app:setTheme', async (_event, rawTheme: unknown) => {
     const theme = z.enum(['light', 'dark']).parse(rawTheme);
     const updated = await getConfigStore().update((curr) => ({ ...curr, theme }));
-    return {
-      deviceId: updated.deviceId,
-      libraryPath: updated.libraryPath,
-      theme: updated.theme,
-      volume: updated.volume,
-      startTimerWithMetronome: updated.startTimerWithMetronome,
-      sidebarWidth: updated.sidebarWidth,
-    };
+    return toAppConfigSnapshot(updated);
   });
 
   ipcMain.handle('app:setVolume', async (_event, rawVolume: unknown) => {
     const volume = z.number().min(0).max(1).parse(rawVolume);
     const updated = await getConfigStore().update((curr) => ({ ...curr, volume }));
-    return {
-      deviceId: updated.deviceId,
-      libraryPath: updated.libraryPath,
-      theme: updated.theme,
-      volume: updated.volume,
-      startTimerWithMetronome: updated.startTimerWithMetronome,
-      sidebarWidth: updated.sidebarWidth,
-    };
+    return toAppConfigSnapshot(updated);
   });
 
   ipcMain.handle('app:setStartTimerWithMetronome', async (_event, rawEnabled: unknown) => {
@@ -509,19 +509,32 @@ function registerIpcHandlers(): void {
       ...curr,
       startTimerWithMetronome: enabled,
     }));
-    return {
-      deviceId: updated.deviceId,
-      libraryPath: updated.libraryPath,
-      theme: updated.theme,
-      volume: updated.volume,
-      startTimerWithMetronome: updated.startTimerWithMetronome,
-      sidebarWidth: updated.sidebarWidth,
-    };
+    return toAppConfigSnapshot(updated);
   });
 
   ipcMain.handle('app:setSidebarWidth', async (_event, rawWidth: unknown) => {
     const sidebarWidth = SidebarWidthSchema.parse(rawWidth);
     await getConfigStore().update((curr) => ({ ...curr, sidebarWidth }));
+  });
+
+  ipcMain.handle('app:setSortBy', async (_event, rawSortBy: unknown) => {
+    const sortBy = SongSortBySchema.parse(rawSortBy);
+    await getConfigStore().update((curr) => ({ ...curr, sortBy }));
+  });
+
+  ipcMain.handle('app:setSelectedSong', async (_event, rawSelectedSong: unknown) => {
+    const selectedSong = SelectedSongRefSchema.nullable().parse(rawSelectedSong);
+    await getConfigStore().update((curr) => ({ ...curr, selectedSong }));
+  });
+
+  ipcMain.handle('app:setFretboardDisplay', async (_event, rawDisplay: unknown) => {
+    const fretboardDisplay = FretboardDisplayOptionsSchema.parse(rawDisplay);
+    await getConfigStore().update((curr) => ({ ...curr, fretboardDisplay }));
+  });
+
+  ipcMain.handle('app:setMetronomeSetup', async (_event, rawSetup: unknown) => {
+    const metronomeSetup = SavedMetronomeSetupSchema.parse(rawSetup);
+    await getConfigStore().update((curr) => ({ ...curr, metronomeSetup }));
   });
 
   ipcMain.handle('library:chooseFolder', async () => {
