@@ -4,6 +4,8 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-30
+
 ### Changed
 
 - **More room for the PDF:** the reader toolbar, Song Info bar and fretboard controls are now compact so the sheet music keeps plenty of height even with both panels open at 1024×680. Secondary details (PDF file range, section jump buttons and full notes in Song Info; fret count, fret window and custom tunings on the fretboard) live in `More` popovers, and Archive/Delete stay in each song's `⋯` menu.
@@ -123,7 +125,8 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.0...v0.3.1
