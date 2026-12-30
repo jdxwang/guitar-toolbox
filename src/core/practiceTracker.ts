@@ -54,6 +54,49 @@ export function formatLocalDate(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+/**
+ * Builds an ISO timestamp for noon local time on a YYYY-MM-DD calendar date.
+ */
+export function localDateNoonIso(localDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(localDate);
+  if (!match) {
+    return new Date().toISOString();
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  return new Date(year, month, day, 12, 0, 0, 0).toISOString();
+}
+
+/**
+ * Moves an ISO timestamp to a new local calendar date (YYYY-MM-DD) while preserving
+ * the original local time of day (hours, minutes, seconds, milliseconds).
+ */
+export function moveStartedAtToLocalDate(
+  originalStartedAt: string,
+  nextLocalDate: string
+): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(nextLocalDate);
+  if (!match) return originalStartedAt;
+  const year = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const orig = new Date(originalStartedAt);
+  if (Number.isNaN(orig.getTime())) {
+    return new Date(year, month, day, 12, 0, 0, 0).toISOString();
+  }
+  const moved = new Date(
+    year,
+    month,
+    day,
+    orig.getHours(),
+    orig.getMinutes(),
+    orig.getSeconds(),
+    orig.getMilliseconds()
+  );
+  return moved.toISOString();
+}
+
 export function getMonthKeyFromLocalDate(localDate: string): string {
   return localDate.slice(0, 7);
 }
@@ -422,6 +465,12 @@ export class PracticeTimerEngine {
       if (!(key in this.currentDraft.tempoMsByBpm)) {
         this.currentDraft.tempoOrder.push(bpm);
         this.currentDraft.tempoMsByBpm[key] = 0;
+      } else if (this.currentDraft.tempoOrder[this.currentDraft.tempoOrder.length - 1] !== bpm) {
+        const idx = this.currentDraft.tempoOrder.indexOf(bpm);
+        if (idx !== -1) {
+          this.currentDraft.tempoOrder.splice(idx, 1);
+        }
+        this.currentDraft.tempoOrder.push(bpm);
       }
       this.currentDraft.tempoMsByBpm[key] = (this.currentDraft.tempoMsByBpm[key] ?? 0) + deltaMs;
     }

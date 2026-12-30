@@ -422,6 +422,7 @@ export class MetronomeScheduler {
   /**
    * Loads a full config (for example, from a preset).
    * If running, tempo applies on the next beat and signature on the next bar.
+   * When speed trainer is enabled, begins from its start tempo and resets the bar counter.
    */
   applyConfig(nextConfig: MetronomeConfig): void {
     const normalized = normalizeMetronomeConfig(nextConfig);
@@ -429,7 +430,10 @@ export class MetronomeScheduler {
       this.config = normalized;
       return;
     }
-    this.setBpm(normalized.bpm);
+    const targetBpm = normalized.speedTrainer.enabled
+      ? clampBpm(normalized.speedTrainer.startBpm)
+      : normalized.bpm;
+    this.setBpm(targetBpm);
     this.setTimeSignature(normalized.timeSignature, normalized.beatUnit, normalized.accents);
     this.updateOptions({
       subdivision: normalized.subdivision,
@@ -439,6 +443,11 @@ export class MetronomeScheduler {
       clickSound: normalized.clickSound,
       accentSound: normalized.accentSound,
     });
+    if (normalized.speedTrainer.enabled) {
+      this.pendingTrainerTransition = false;
+      const midMainBar = this.countInRemainingBars === 0 && this.beatInBar > 0;
+      this.trainerBarsInStep = midMainBar ? -1 : 0;
+    }
   }
 
   private getNextBeatTime(): number {

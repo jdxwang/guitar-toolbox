@@ -43,6 +43,8 @@ interface MetronomePopoverProps {
   config: MetronomeConfig;
   volume: number;
   presets: MetronomePreset[];
+  selectedPresetId: string;
+  onSelectPresetId: (presetId: string) => void;
   canEditPresets: boolean;
   onChangeTimeSignature: (
     ts: TimeSignature,
@@ -60,6 +62,7 @@ interface MetronomePopoverProps {
   onLoadPreset: (preset: MetronomePreset) => void;
   onSavePreset: (name: string, existingId?: string) => Promise<void>;
   onRenamePreset: (presetId: string, name: string) => Promise<void>;
+  onRequestUpdatePreset: (preset: MetronomePreset) => void;
   onRequestDeletePreset: (preset: MetronomePreset) => void;
   onClose: () => void;
 }
@@ -102,6 +105,8 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
       config,
       volume,
       presets,
+      selectedPresetId,
+      onSelectPresetId,
       canEditPresets,
       onChangeTimeSignature,
       onChangeAccents,
@@ -115,13 +120,13 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
       onLoadPreset,
       onSavePreset,
       onRenamePreset,
+      onRequestUpdatePreset,
       onRequestDeletePreset,
       onClose,
     },
     ref
   ) => {
     const dialogRef = useRef<HTMLDivElement>(null);
-    const [selectedPresetId, setSelectedPresetId] = useState<string>('');
     const [nameMode, setNameMode] = useState<NameMode>(null);
     const [nameDraft, setNameDraft] = useState('');
     const [presetError, setPresetError] = useState<string | null>(null);
@@ -338,7 +343,7 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                     value={effectiveSelectedPresetId}
                     onChange={(e) => {
                       const nextId = e.target.value;
-                      setSelectedPresetId(nextId);
+                      onSelectPresetId(nextId);
                       setPresetError(null);
                       const found = presets.find((p) => p.id === nextId);
                       if (found) {
@@ -362,6 +367,14 @@ export const MetronomePopover = forwardRef<MetronomePopoverHandle, MetronomePopo
                       className="btn btn-sm mp-icon-btn"
                       disabled={!canEditPresets || savingPreset}
                       items={[
+                        {
+                          label: 'Update with current settings',
+                          disabled: !canEditPresets || savingPreset,
+                          onSelect: () => {
+                            setPresetError(null);
+                            onRequestUpdatePreset(selectedPreset);
+                          },
+                        },
                         {
                           label: 'Rename',
                           disabled: !canEditPresets || savingPreset,

@@ -14,7 +14,11 @@ import {
   type FretCount,
   type TuningDefinition,
 } from '../../core/musicTheory';
-import type { CustomTuning, SongRecord } from '../../core/schemas';
+import type {
+  CustomTuning,
+  FretboardDisplayOptions,
+  SongRecord,
+} from '../../core/schemas';
 import { SegmentedControl } from './SegmentedControl';
 
 export interface FretboardExploreState {
@@ -26,11 +30,13 @@ export interface FretboardExploreState {
 
 interface FretboardDrawerProps {
   explore: FretboardExploreState;
+  displayOptions: FretboardDisplayOptions;
   customTunings: CustomTuning[];
   selectedSong: SongRecord | null;
   isReadOnly: boolean;
   settingsReadOnly?: boolean;
   onChangeExplore: (next: FretboardExploreState) => void;
+  onChangeDisplayOptions: (next: FretboardDisplayOptions) => void;
   onSaveToSong: (state: FretboardExploreState) => Promise<void>;
   onSaveCustomTuning: (input: SaveCustomTuningInput) => Promise<void>;
   onRequestDeleteCustomTuning: (tuning: TuningDefinition) => void;
@@ -42,24 +48,24 @@ const DOUBLE_INLAY_FRETS = new Set([12, 24]);
 
 export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
   explore,
+  displayOptions,
   customTunings,
   selectedSong,
   isReadOnly,
   settingsReadOnly = false,
   onChangeExplore,
+  onChangeDisplayOptions,
   onSaveToSong,
   onSaveCustomTuning,
   onRequestDeleteCustomTuning,
   onClose,
 }) => {
-  const [fretCount, setFretCount] = useState<FretCount>(22);
-  const [pitchView, setPitchView] = useState<FretboardPitchView>('written');
-  const [labelMode, setLabelMode] = useState<FretboardLabelMode>('note');
+  const { fretCount, pitchView, labelMode, windowEnabled, windowStart, windowWidth } =
+    displayOptions;
 
-  // Movable fret window (4–6 frets)
-  const [windowEnabled, setWindowEnabled] = useState(false);
-  const [windowStart, setWindowStart] = useState(0);
-  const [windowWidth, setWindowWidth] = useState<4 | 5 | 6>(5);
+  const updateDisplay = (patch: Partial<FretboardDisplayOptions>) => {
+    onChangeDisplayOptions({ ...displayOptions, ...patch });
+  };
 
   // Custom tuning inline form
   const [customFormOpen, setCustomFormOpen] = useState(false);
@@ -267,7 +273,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                   className="select"
                   aria-label="Fret count"
                   value={fretCount}
-                  onChange={(e) => setFretCount(Number(e.target.value) as FretCount)}
+                  onChange={(e) => updateDisplay({ fretCount: Number(e.target.value) as FretCount })}
                 >
                   {FRET_COUNT_OPTIONS.map((fc) => (
                     <option key={fc} value={fc}>
@@ -285,7 +291,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                 <input
                   type="checkbox"
                   checked={windowEnabled}
-                  onChange={(e) => setWindowEnabled(e.target.checked)}
+                  onChange={(e) => updateDisplay({ windowEnabled: e.target.checked })}
                   data-testid="fretboard-window-toggle"
                 />
                 Fret window
@@ -297,7 +303,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                     className="btn btn-sm btn-icon"
                     aria-label="Shift fret window left"
                     disabled={clampedWindowStart <= 0}
-                    onClick={() => setWindowStart(Math.max(0, clampedWindowStart - 1))}
+                    onClick={() => updateDisplay({ windowStart: Math.max(0, clampedWindowStart - 1) })}
                   >
                     ◀
                   </button>
@@ -309,7 +315,9 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                     className="btn btn-sm btn-icon"
                     aria-label="Shift fret window right"
                     disabled={clampedWindowStart >= maxWindowStart}
-                    onClick={() => setWindowStart(Math.min(maxWindowStart, clampedWindowStart + 1))}
+                    onClick={() =>
+                      updateDisplay({ windowStart: Math.min(maxWindowStart, clampedWindowStart + 1) })
+                    }
                   >
                     ▶
                   </button>
@@ -317,7 +325,9 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                     className="select select-inline-xs"
                     aria-label="Fret window width"
                     value={windowWidth}
-                    onChange={(e) => setWindowWidth(Number(e.target.value) as 4 | 5 | 6)}
+                    onChange={(e) =>
+                      updateDisplay({ windowWidth: Number(e.target.value) as 4 | 5 | 6 })
+                    }
                   >
                     <option value={4}>4 frets</option>
                     <option value={5}>5 frets</option>
@@ -425,7 +435,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             ariaLabel="Pitch view"
             size="sm"
             value={pitchView}
-            onChange={setPitchView}
+            onChange={(next) => updateDisplay({ pitchView: next })}
             options={[
               { value: 'written', label: 'As written', testId: 'fretboard-view-written' },
               { value: 'actual', label: 'Actual pitch', testId: 'fretboard-view-actual' },
@@ -436,7 +446,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             ariaLabel="Note labels"
             size="sm"
             value={labelMode}
-            onChange={setLabelMode}
+            onChange={(next) => updateDisplay({ labelMode: next })}
             options={[
               { value: 'note', label: 'Notes', testId: 'fretboard-label-note' },
               { value: 'interval', label: 'Intervals', testId: 'fretboard-label-interval' },
