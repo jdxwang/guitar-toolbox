@@ -12,12 +12,14 @@ import {
   getAdjacentSongPagesToPrepare,
   getVisibleSongPages,
   normalizePageForView,
+  pickActiveScrollPage,
   songPageToDocPage,
   stepSongPage,
   stepZoom,
   type PageDimensions,
   type PdfViewMode,
   type PdfZoomMode,
+  type ScrollPageMetric,
   type SongViewState,
 } from '../../core/pdfReader';
 import type { CustomTuning, DocumentRecord, SongRecord } from '../../core/schemas';
@@ -34,12 +36,9 @@ interface PdfReaderProps {
   onRegisterJump?: (jumpFn: ((songPage: number) => void) | null) => void;
   shortcutsDisabled: boolean;
   isReadOnly: boolean;
-  songHasHistory: boolean;
   isFullScreen: boolean;
   onToggleFullScreen: () => void;
   onEditSong: () => void;
-  onToggleArchive: () => void;
-  onRequestDelete: () => void;
   /** Shown at the left of the toolbar, before the song title */
   toolbarStart?: React.ReactNode;
 }
@@ -103,7 +102,9 @@ interface FitWidthPageSlotProps {
   containerWidth: number;
   zoomMode: PdfZoomMode;
   customZoom: number;
-  onBecomeVisible: (songPage: number) => void;
+  defaultPageDims: PageDimensions | null;
+  onReportScale: (songPage: number, scale: number) => void;
+  onSlotRendered: (songPage: number) => void;
   registerEl: (songPage: number, el: HTMLDivElement | null) => void;
 }
 
@@ -114,7 +115,9 @@ const FitWidthPageSlot: React.FC<FitWidthPageSlotProps> = ({
   containerWidth,
   zoomMode,
   customZoom,
-  onBecomeVisible,
+  defaultPageDims,
+  onReportScale,
+  onSlotRendered,
   registerEl,
 }) => {
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -143,23 +146,10 @@ const FitWidthPageSlot: React.FC<FitWidthPageSlotProps> = ({
     );
     loadObserver.observe(el);
 
-    const activeObserver = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.4) {
-            onBecomeVisible(songPage);
-          }
-        }
-      },
-      { threshold: [0.4, 0.7] }
-    );
-    activeObserver.observe(el);
-
     return () => {
       loadObserver.disconnect();
-      activeObserver.disconnect();
     };
-  }, [songPage, onBecomeVisible]);
+  }, [songPage]);
 
   useEffect(() => {
     if (!nearViewport || containerWidth <= 0) return;
@@ -179,6 +169,7 @@ const FitWidthPageSlot: React.FC<FitWidthPageSlotProps> = ({
           effectiveMode,
           customZoom
         );
+        onReportScale(songPage, scale);
         const dpr = getDpr();
         const { canvas: offscreen, cssWidth, cssHeight } = await renderPageToOffscreenCanvas(
           pdfDoc,
@@ -188,6 +179,7 @@ const FitWidthPageSlot: React.FC<FitWidthPageSlotProps> = ({
         );
         if (cancelled || !canvasRef.current) return;
         blitCanvas(canvasRef.current, offscreen, cssWidth, cssHeight);
+        onSlotRendered(songPage);
       } catch {
         // Ignore cancelled renders
       }
@@ -197,22 +189,51 @@ const FitWidthPageSlot: React.FC<FitWidthPageSlotProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [nearViewport, pdfDoc, docPage, containerWidth, zoomMode, customZoom]);
+  }, [
+    nearViewport,
+    pdfDoc,
+    docPage,
+    songPage,
+    containerWidth,
+    zoomMode,
+    customZoom,
+    onReportScale,
+    onSlotRendered,
+  ]);
 
-  const minHeight = dims
-    ? Math.round(
-        (dims.height / dims.width) * Math.max(200, containerWidth - 32) * (zoomMode === 'custom' ? customZoom : 1)
+  const effectiveDims = dims ?? defaultPageDims;
+  const estimatedScale = effectiveDims
+    ? computeSinglePageScale(
+        effectiveDims,
+        Math.max(120, containerWidth - 32),
+        800,
+        zoomMode === 'custom' ? 'custom' : 'fit-width',
+        customZoom
       )
+    : 1;
+  const minHeight = effectiveDims
+    ? Math.max(260, Math.round(effectiveDims.height * estimatedScale))
     : 520;
+  const canvasStyle = effectiveDims
+    ? {
+        width: Math.max(1, Math.floor(effectiveDims.width * estimatedScale)),
+        height: Math.max(1, Math.floor(effectiveDims.height * estimatedScale)),
+      }
+    : undefined;
 
   return (
     <div
       ref={setRef}
       className="pdf-fitwidth-page"
       data-song-page={songPage}
-      style={{ minHeight: Math.min(1400, Math.max(260, minHeight)) }}
+      style={{ minHeight }}
     >
-      <canvas ref={canvasRef} className="pdf-canvas" data-testid={`pdf-canvas-page-${songPage}`} />
+      <canvas
+        ref={canvasRef}
+        className="pdf-canvas"
+        style={canvasStyle}
+        data-testid={`pdf-canvas-page-${songPage}`}
+      />
     </div>
   );
 };
@@ -226,12 +247,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onRegisterJump,
   shortcutsDisabled,
   isReadOnly,
-  songHasHistory,
   isFullScreen,
   onToggleFullScreen,
   onEditSong,
-  onToggleArchive,
-  onRequestDelete,
   toolbarStart,
 }) => {
   const attachment = song.attachments[0];
@@ -246,6 +264,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [effectiveScale, setEffectiveScale] = useState<number>(1);
   const [renderCount, setRenderCount] = useState<number>(0);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
+  const [docPageDims, setDocPageDims] = useState<{ docId: string; dims: PageDimensions | null }>({
+    docId: documentId,
+    dims: null,
+  });
+  const [fitWidthScales, setFitWidthScales] = useState<Record<number, number>>({});
 
   const [pdfLoad, setPdfLoad] = useState<{
     docId: string;
@@ -254,14 +277,31 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   }>({ docId: documentId, pdfDoc: null, error: null });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+  const [stageSize, setStageSize] = useState<{
+    width: number;
+    height: number;
+    clientWidth: number;
+  }>({
     width: 900,
     height: 650,
+    clientWidth: 900,
   });
 
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fitWidthSlotEls = useRef<Map<number, HTMLDivElement>>(new Map());
+  const pendingScrollPageRef = useRef<{ page: number; relativeOffset: number } | null>(null);
+  const pendingScrollTimerRef = useRef<number | null>(null);
+  const pinnedScrollPageRef = useRef<number | null>(null);
+  const scrollPageOffsetRef = useRef<number>(0);
+  const renderedSlotsRef = useRef<Set<number>>(new Set());
+  const defaultPageDimsRef = useRef<PageDimensions | null>(null);
+  const prevScrollLayoutRef = useRef<{
+    zoomMode: PdfZoomMode;
+    zoom: number;
+    clientWidth: number;
+  } | null>(null);
+  const initialFitWidthSyncedRef = useRef(false);
 
   // Offscreen rendered canvas cache (LRU bounded)
   const canvasCacheRef = useRef<
@@ -271,6 +311,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const pdfDoc = pdfLoad.docId === documentId ? pdfLoad.pdfDoc : null;
   const loadError = pdfLoad.docId === documentId ? pdfLoad.error : null;
+  const defaultPageDims = docPageDims.docId === documentId ? docPageDims.dims : null;
 
   // Measure viewport stage (apply first measurement immediately, debounce resizes)
   useEffect(() => {
@@ -283,13 +324,28 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       const rect = el.getBoundingClientRect();
       const nextWidth = Math.floor(rect.width);
       const nextHeight = Math.floor(rect.height);
+      const rawClientWidth = el.clientWidth > 0 ? el.clientWidth : nextWidth;
       if (nextWidth > 0 && nextHeight > 0) {
         hasMeasured = true;
-        setStageSize((prev) =>
-          prev.width === nextWidth && prev.height === nextHeight
-            ? prev
-            : { width: nextWidth, height: nextHeight }
-        );
+        setStageSize((prev) => {
+          // Avoid scrollbar oscillation: if the outer width didn't change and clientWidth only
+          // grew by a scrollbar width (~15-20px), keep the narrower clientWidth so we don't
+          // re-trigger the vertical scrollbar in a loop.
+          const nextClientWidth =
+            prev.width === nextWidth &&
+            rawClientWidth > prev.clientWidth &&
+            rawClientWidth - prev.clientWidth <= 20
+              ? prev.clientWidth
+              : rawClientWidth;
+          if (
+            prev.width === nextWidth &&
+            prev.height === nextHeight &&
+            prev.clientWidth === nextClientWidth
+          ) {
+            return prev;
+          }
+          return { width: nextWidth, height: nextHeight, clientWidth: nextClientWidth };
+        });
       }
     };
 
@@ -319,13 +375,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // Load persisted view state for this song (component is keyed by song.id)
   useEffect(() => {
     let active = true;
+    initialFitWidthSyncedRef.current = false;
     window.guitarToolbox
       .getSongViewState(song.id)
       .then((saved) => {
         if (!active) return;
         if (saved) {
+          const normalized = normalizePageForView(saved.page, totalPages, saved.viewMode);
+          if (saved.viewMode === 'fit-width') {
+            pendingScrollPageRef.current = { page: normalized, relativeOffset: 0 };
+          }
           setViewState({
-            page: normalizePageForView(saved.page, totalPages, saved.viewMode),
+            page: normalized,
             zoom: saved.zoom,
             viewMode: saved.viewMode,
             zoomMode: saved.zoomMode ?? 'fit-page',
@@ -370,6 +431,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     async function load() {
       setPdfLoad({ docId: documentId, pdfDoc: null, error: null });
+      setDocPageDims({ docId: documentId, dims: null });
+      setFitWidthScales({});
       try {
         const opened = await openLibraryPdf(documentId, {
           onError: (err) => {
@@ -412,12 +475,277 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [documentId, reloadNonce]);
 
-  const scrollToFitWidthPage = useCallback((songPage: number) => {
-    const el = fitWidthSlotEls.current.get(songPage);
-    if (el) {
-      el.scrollIntoView({ behavior: 'auto', block: 'start' });
+  const getPageDims = useCallback(
+    async (doc: PDFDocumentProxy, docPage: number): Promise<PageDimensions> => {
+      const cached = dimsCacheRef.current.get(docPage);
+      if (cached) return cached;
+      const page = await doc.getPage(docPage);
+      const vp = page.getViewport({ scale: 1 });
+      const dims = { width: vp.width, height: vp.height };
+      dimsCacheRef.current.set(docPage, dims);
+      return dims;
+    },
+    []
+  );
+
+  // Fetch the first song page's dimensions so Scroll view placeholders match real height
+  useEffect(() => {
+    if (!pdfDoc) return;
+    let cancelled = false;
+    const firstDocPage = songPageToDocPage(1, startPage, endPage);
+    if (firstDocPage > pdfDoc.numPages) return;
+    void getPageDims(pdfDoc, firstDocPage)
+      .then((dims) => {
+        if (!cancelled) setDocPageDims({ docId: documentId, dims });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, documentId, startPage, endPage, getPageDims]);
+
+  useEffect(() => {
+    defaultPageDimsRef.current = defaultPageDims;
+  }, [defaultPageDims]);
+
+  const clearPendingScroll = useCallback(() => {
+    pendingScrollPageRef.current = null;
+    if (pendingScrollTimerRef.current !== null) {
+      window.clearTimeout(pendingScrollTimerRef.current);
+      pendingScrollTimerRef.current = null;
     }
   }, []);
+
+  useEffect(() => () => clearPendingScroll(), [clearPendingScroll]);
+
+  // Issue 4: Reset scroll sync state when pdfDoc unmounts (error / Retry / doc change)
+  useEffect(() => {
+    if (!pdfDoc) {
+      initialFitWidthSyncedRef.current = false;
+      renderedSlotsRef.current.clear();
+      prevScrollLayoutRef.current = null;
+    }
+  }, [pdfDoc]);
+
+  // Issue 2: Release pending scroll lock on PDF load failure
+  useEffect(() => {
+    if (loadError) {
+      clearPendingScroll();
+    }
+  }, [loadError, clearPendingScroll]);
+
+  const captureCurrentPageOffset = useCallback((songPage: number): number => {
+    const stage = stageRef.current;
+    const el = fitWidthSlotEls.current.get(songPage);
+    if (!stage || !el) return scrollPageOffsetRef.current;
+    const stageRect = stage.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    if (elRect.height <= 0) return scrollPageOffsetRef.current;
+    const offset = Math.max(0, Math.min(0.95, (stageRect.top + 16 - elRect.top) / elRect.height));
+    scrollPageOffsetRef.current = offset;
+    return offset;
+  }, []);
+
+  const scrollToFitWidthPage = useCallback((songPage: number, relativeOffset = 0) => {
+    const stage = stageRef.current;
+    const el = fitWidthSlotEls.current.get(songPage);
+    if (!stage || !el) return;
+    const stageRect = stage.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    const extraOffset = Math.max(0, Math.min(0.95, relativeOffset)) * elRect.height;
+    const targetTop = stage.scrollTop + (elRect.top - stageRect.top) - 16 + extraOffset;
+    stage.scrollTop = Math.max(0, targetTop);
+  }, []);
+
+  const schedulePendingScrollRelease = useCallback(() => {
+    if (pendingScrollTimerRef.current !== null) {
+      window.clearTimeout(pendingScrollTimerRef.current);
+    }
+    pendingScrollTimerRef.current = window.setTimeout(() => {
+      pendingScrollPageRef.current = null;
+      pendingScrollTimerRef.current = null;
+    }, 150);
+  }, []);
+
+  const lockScrollToPage = useCallback(
+    (songPage: number, relativeOffset = 0) => {
+      pendingScrollPageRef.current = { page: songPage, relativeOffset };
+      if (pendingScrollTimerRef.current !== null) {
+        window.clearTimeout(pendingScrollTimerRef.current);
+        pendingScrollTimerRef.current = null;
+      }
+      requestAnimationFrame(() => {
+        const pending = pendingScrollPageRef.current;
+        if (pending && pending.page === songPage) {
+          scrollToFitWidthPage(pending.page, pending.relativeOffset);
+          // Issue 2: Only start the release timer once defaultPageDims is known AND the target slot has rendered
+          if (defaultPageDimsRef.current !== null && renderedSlotsRef.current.has(songPage)) {
+            schedulePendingScrollRelease();
+          }
+        }
+      });
+    },
+    [scrollToFitWidthPage, schedulePendingScrollRelease]
+  );
+
+  // Align Scroll view on entry / load / defaultPageDims arrival / zoom or width change
+  useEffect(() => {
+    if (!pdfDoc || !stateLoaded || viewState.viewMode !== 'fit-width') return;
+
+    const prevLayout = prevScrollLayoutRef.current;
+    const layoutChanged =
+      prevLayout !== null &&
+      (prevLayout.zoomMode !== viewState.zoomMode ||
+        prevLayout.zoom !== viewState.zoom ||
+        prevLayout.clientWidth !== stageSize.clientWidth);
+
+    prevScrollLayoutRef.current = {
+      zoomMode: viewState.zoomMode,
+      zoom: viewState.zoom,
+      clientWidth: stageSize.clientWidth,
+    };
+
+    if (layoutChanged) {
+      // Issue 3: Realign to current page (preserving relative offset) when zoom or width changes
+      renderedSlotsRef.current.clear();
+      const target = pendingScrollPageRef.current ?? {
+        page: viewState.page,
+        relativeOffset: scrollPageOffsetRef.current,
+      };
+      lockScrollToPage(target.page, target.relativeOffset);
+      return;
+    }
+
+    if (pendingScrollPageRef.current !== null) {
+      initialFitWidthSyncedRef.current = true;
+      lockScrollToPage(
+        pendingScrollPageRef.current.page,
+        pendingScrollPageRef.current.relativeOffset
+      );
+    } else if (!initialFitWidthSyncedRef.current) {
+      initialFitWidthSyncedRef.current = true;
+      if (viewState.page > 1) {
+        lockScrollToPage(viewState.page, 0);
+      }
+    }
+  }, [
+    pdfDoc,
+    stateLoaded,
+    viewState.viewMode,
+    viewState.page,
+    viewState.zoomMode,
+    viewState.zoom,
+    stageSize.clientWidth,
+    defaultPageDims,
+    lockScrollToPage,
+  ]);
+
+  // Track active page in Scroll view from scroll position relative to viewport
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || viewState.viewMode !== 'fit-width' || !pdfDoc || !stateLoaded) return;
+
+    const updateActiveFromScroll = () => {
+      if (pendingScrollPageRef.current !== null) return;
+      const stageRect = stage.getBoundingClientRect();
+      if (stageRect.height <= 0) return;
+      const metrics: ScrollPageMetric[] = [];
+      for (const [page, el] of fitWidthSlotEls.current.entries()) {
+        const r = el.getBoundingClientRect();
+        metrics.push({
+          page,
+          top: r.top - stageRect.top,
+          bottom: r.bottom - stageRect.top,
+        });
+      }
+      metrics.sort((a, b) => a.page - b.page);
+
+      // Clear pinned page once it leaves the viewport
+      if (pinnedScrollPageRef.current !== null) {
+        const pinned = metrics.find((m) => m.page === pinnedScrollPageRef.current);
+        if (!pinned || pinned.bottom <= 0 || pinned.top >= stageRect.height) {
+          pinnedScrollPageRef.current = null;
+        }
+      }
+
+      const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
+      const active = pickActiveScrollPage(metrics, stageRect.height, {
+        atBottom,
+        scrollTop: stage.scrollTop,
+        pinnedPage: pinnedScrollPageRef.current,
+      });
+      if (active !== null) {
+        const activeMetric = metrics.find((m) => m.page === active);
+        if (activeMetric && activeMetric.bottom > activeMetric.top) {
+          scrollPageOffsetRef.current = Math.max(
+            0,
+            Math.min(0.95, (16 - activeMetric.top) / (activeMetric.bottom - activeMetric.top))
+          );
+        }
+        setViewState((prev) => (prev.page === active ? prev : { ...prev, page: active }));
+      }
+    };
+
+    let rafId: number | null = null;
+    const onScroll = () => {
+      if (pendingScrollPageRef.current !== null) return;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        updateActiveFromScroll();
+      });
+    };
+
+    const onUserInteract = () => {
+      if (pendingScrollPageRef.current !== null) {
+        clearPendingScroll();
+      }
+      pinnedScrollPageRef.current = null;
+    };
+
+    stage.addEventListener('scroll', onScroll, { passive: true });
+    stage.addEventListener('wheel', onUserInteract, { passive: true });
+    stage.addEventListener('pointerdown', onUserInteract, { passive: true });
+    stage.addEventListener('touchstart', onUserInteract, { passive: true });
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      stage.removeEventListener('scroll', onScroll);
+      stage.removeEventListener('wheel', onUserInteract);
+      stage.removeEventListener('pointerdown', onUserInteract);
+      stage.removeEventListener('touchstart', onUserInteract);
+    };
+  }, [viewState.viewMode, pdfDoc, stateLoaded, clearPendingScroll]);
+
+  // Derive the active scale across all three views
+  const currentScale = useMemo(() => {
+    if (viewState.zoomMode === 'custom') {
+      return viewState.zoom;
+    }
+    if (viewState.viewMode === 'fit-width') {
+      const reported = fitWidthScales[viewState.page];
+      if (reported !== undefined) return reported;
+      if (defaultPageDims && stageSize.clientWidth > 0) {
+        return computeSinglePageScale(
+          defaultPageDims,
+          Math.max(120, stageSize.clientWidth - 32),
+          800,
+          'fit-width',
+          viewState.zoom
+        );
+      }
+    }
+    return effectiveScale;
+  }, [
+    viewState.zoomMode,
+    viewState.zoom,
+    viewState.viewMode,
+    viewState.page,
+    fitWidthScales,
+    defaultPageDims,
+    stageSize.clientWidth,
+    effectiveScale,
+  ]);
 
   // Handle section jumps from bottom bar or song info
   const jumpToSongPage = useCallback(
@@ -425,7 +753,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       const clamped = clampSongPage(targetSongPage, totalPages);
       setViewState((prev) => {
         if (prev.viewMode === 'fit-width') {
-          requestAnimationFrame(() => scrollToFitWidthPage(clamped));
+          pinnedScrollPageRef.current = clamped;
+          scrollPageOffsetRef.current = 0;
+          lockScrollToPage(clamped, 0);
         }
         return {
           ...prev,
@@ -433,7 +763,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         };
       });
     },
-    [totalPages, scrollToFitWidthPage]
+    [totalPages, lockScrollToPage]
   );
 
   useEffect(() => {
@@ -447,12 +777,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const nextPage = stepSongPage(prev.page, totalPages, prev.viewMode, direction);
         if (nextPage === prev.page) return prev;
         if (prev.viewMode === 'fit-width') {
-          requestAnimationFrame(() => scrollToFitWidthPage(nextPage));
+          pinnedScrollPageRef.current = nextPage;
+          scrollPageOffsetRef.current = 0;
+          lockScrollToPage(nextPage, 0);
         }
         return { ...prev, page: nextPage };
       });
     },
-    [totalPages, scrollToFitWidthPage]
+    [totalPages, lockScrollToPage]
   );
 
   // Keyboard shortcuts: Right/PageDown (next), Left/PageUp (prev)
@@ -472,19 +804,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [shortcutsDisabled, navigate]);
-
-  const getPageDims = useCallback(
-    async (doc: PDFDocumentProxy, docPage: number): Promise<PageDimensions> => {
-      const cached = dimsCacheRef.current.get(docPage);
-      if (cached) return cached;
-      const page = await doc.getPage(docPage);
-      const vp = page.getViewport({ scale: 1 });
-      const dims = { width: vp.width, height: vp.height };
-      dimsCacheRef.current.set(docPage, dims);
-      return dims;
-    },
-    []
-  );
 
   const getOrRenderCached = useCallback(
     async (doc: PDFDocumentProxy, docPage: number, scale: number, dpr: number) => {
@@ -672,16 +991,31 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   ]);
 
   const handleViewModeChange = (nextMode: PdfViewMode) => {
-    setViewState((prev) => ({
-      ...prev,
-      viewMode: nextMode,
-      page: normalizePageForView(prev.page, totalPages, nextMode),
-      zoomMode: nextMode === 'fit-width' ? 'fit-width' : prev.zoomMode,
-    }));
+    setViewState((prev) => {
+      const nextPage = normalizePageForView(prev.page, totalPages, nextMode);
+      if (nextMode === 'fit-width') {
+        scrollPageOffsetRef.current = 0;
+        pinnedScrollPageRef.current = null;
+        pendingScrollPageRef.current = { page: nextPage, relativeOffset: 0 };
+        prevScrollLayoutRef.current = null;
+      } else {
+        clearPendingScroll();
+        pinnedScrollPageRef.current = null;
+      }
+      return {
+        ...prev,
+        viewMode: nextMode,
+        page: nextPage,
+        zoomMode: nextMode === 'fit-width' ? 'fit-width' : prev.zoomMode,
+      };
+    });
   };
 
   const handleZoomStep = (direction: -1 | 1) => {
-    const nextZoom = stepZoom(effectiveScale, direction);
+    if (viewState.viewMode === 'fit-width') {
+      captureCurrentPageOffset(viewState.page);
+    }
+    const nextZoom = stepZoom(currentScale, direction);
     setViewState((prev) => ({
       ...prev,
       zoomMode: 'custom',
@@ -691,15 +1025,35 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   };
 
   const handleFitMode = (mode: 'fit-page' | 'fit-width') => {
+    if (viewState.viewMode === 'fit-width') {
+      captureCurrentPageOffset(viewState.page);
+    }
     setViewState((prev) => ({
       ...prev,
       zoomMode: mode,
     }));
   };
 
-  const handleFitWidthVisiblePage = useCallback((songPage: number) => {
-    setViewState((prev) => (prev.page === songPage ? prev : { ...prev, page: songPage }));
+  const handleFitWidthReportScale = useCallback((songPage: number, scale: number) => {
+    setFitWidthScales((prev) => (prev[songPage] === scale ? prev : { ...prev, [songPage]: scale }));
   }, []);
+
+  const handleFitWidthSlotRendered = useCallback(
+    (songPage: number) => {
+      renderedSlotsRef.current.add(songPage);
+      const pending = pendingScrollPageRef.current;
+      if (pending !== null) {
+        // Re-align target page if a page above or at the target finished rendering and changed height
+        if (songPage <= pending.page) {
+          scrollToFitWidthPage(pending.page, pending.relativeOffset);
+        }
+        if (songPage === pending.page && defaultPageDimsRef.current !== null) {
+          schedulePendingScrollRelease();
+        }
+      }
+    },
+    [scrollToFitWidthPage, schedulePendingScrollRelease]
+  );
 
   const registerFitWidthEl = useCallback((songPage: number, el: HTMLDivElement | null) => {
     if (el) {
@@ -726,10 +1080,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     ? allTunings.find((t) => t.id === song.tuningId)
     : null;
 
+  const isFitPageActive = viewState.zoomMode === 'fit-page' && viewState.viewMode !== 'fit-width';
+  const isFitWidthActive =
+    viewState.zoomMode === 'fit-width' ||
+    (viewState.viewMode === 'fit-width' && viewState.zoomMode !== 'custom');
+  const zoomPercent = Math.round(currentScale * 100);
+  const zoomButtonLabel = viewState.zoomMode === 'custom' ? `${zoomPercent}%` : 'Fit';
+  const zoomButtonTitle =
+    viewState.zoomMode === 'custom'
+      ? `Zoom: ${zoomPercent}%`
+      : `Zoom: ${isFitPageActive ? 'Fit Page' : 'Fit Width'} (${zoomPercent}%)`;
+
+  const keyLabel = song.key ? `${song.key.tonic} ${scaleName}` : 'Not set';
+  const tuningLabel = `${
+    tuningMeta ? tuningMeta.name : song.tuningId ? 'Missing tuning' : 'Not set'
+  }${song.capo > 0 ? ` · Capo ${song.capo}` : ''}`;
+  const tempoLabel = `${song.targetBpm ? `${song.targetBpm} BPM` : '—'}${
+    song.timeSignature ? ` · ${song.timeSignature.beats}/${song.timeSignature.unit}` : ''
+  }`;
+
   return (
     <div className="reader-root" data-testid="pdf-reader">
       <div className="reader-toolbar">
-        <div className="reader-toolbar-group min-w-0">
+        <div className="reader-toolbar-group reader-toolbar-title min-w-0">
           {toolbarStart}
           <span className="reader-song-title" title={song.title}>
             {song.title}
@@ -742,15 +1115,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           {song.archived && <span className="badge badge-archived">Archived</span>}
         </div>
 
-        <div className="reader-toolbar-group">
+        <div className="reader-toolbar-group reader-toolbar-nav">
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm btn-icon"
             disabled={!canGoPrev}
             onClick={() => navigate(-1)}
             aria-label="Previous page"
+            title="Previous page"
           >
-            ← Prev
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <polyline points="15 18 9 12 15 6" />
+            </svg>
           </button>
           <span
             className="reader-page-indicator"
@@ -761,37 +1137,35 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </span>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm btn-icon"
             disabled={!canGoNext}
             onClick={() => navigate(1)}
             aria-label="Next page"
+            title="Next page"
           >
-            Next →
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
           </button>
           {song.sections.length > 0 && (
-            <>
-              <div className="bottom-divider" />
-              <label className="reader-section">
-                <span className="muted">Section:</span>
-                <select
-                  className="select"
-                  aria-label="Section"
-                  value={selectedSectionId}
-                  onChange={(e) => onSelectSection(e.target.value)}
-                >
-                  <option value="">Whole song</option>
-                  {song.sections.map((sec) => (
-                    <option key={sec.id} value={sec.id}>
-                      {sec.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </>
+            <select
+              className="select reader-section-select"
+              aria-label="Section"
+              title="Jump to section"
+              value={selectedSectionId}
+              onChange={(e) => onSelectSection(e.target.value)}
+            >
+              <option value="">Whole song</option>
+              {song.sections.map((sec) => (
+                <option key={sec.id} value={sec.id}>
+                  {sec.name}
+                </option>
+              ))}
+            </select>
           )}
         </div>
 
-        <div className="reader-toolbar-group">
+        <div className="reader-toolbar-group reader-toolbar-tools">
           <SegmentedControl<PdfViewMode>
             ariaLabel="View mode"
             size="sm"
@@ -800,63 +1174,115 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             options={[
               { value: 'single', label: 'Single' },
               { value: 'two-page', label: 'Two-Page' },
-              { value: 'fit-width', label: 'Fit Width' },
+              { value: 'fit-width', label: 'Scroll' },
             ]}
           />
 
-          <div className="bottom-divider" />
+          <div className="reader-zoom-group">
+            <button
+              type="button"
+              className="btn btn-sm btn-icon"
+              onClick={() => handleZoomStep(-1)}
+              aria-label="Zoom out"
+              title="Zoom out"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm reader-zoom-btn"
+              popoverTarget="reader-zoom-menu"
+              data-testid="zoom-readout"
+              aria-label={zoomButtonTitle}
+              title={zoomButtonTitle}
+            >
+              <span>{zoomButtonLabel}</span>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <polyline points="6 9 12 15 18 9" />
+              </svg>
+            </button>
+            <div
+              id="reader-zoom-menu"
+              popover="auto"
+              className="action-menu reader-zoom-menu"
+              data-testid="zoom-menu"
+            >
+              <button
+                type="button"
+                className="action-menu-item action-menu-check"
+                role="menuitemradio"
+                aria-checked={isFitPageActive}
+                disabled={viewState.viewMode === 'fit-width'}
+                popoverTarget="reader-zoom-menu"
+                popoverTargetAction="hide"
+                onClick={() => handleFitMode('fit-page')}
+              >
+                <span className="menu-check-mark" aria-hidden>{isFitPageActive ? '✓' : ''}</span>
+                <span>Fit Page</span>
+              </button>
+              <button
+                type="button"
+                className="action-menu-item action-menu-check"
+                role="menuitemradio"
+                aria-checked={isFitWidthActive}
+                popoverTarget="reader-zoom-menu"
+                popoverTargetAction="hide"
+                onClick={() => handleFitMode('fit-width')}
+              >
+                <span className="menu-check-mark" aria-hidden>{isFitWidthActive ? '✓' : ''}</span>
+                <span>Fit Width</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm btn-icon"
+              onClick={() => handleZoomStep(1)}
+              aria-label="Zoom in"
+              title="Zoom in"
+            >
+              +
+            </button>
+          </div>
 
           <button
             type="button"
-            className="btn btn-sm"
-            onClick={() => handleZoomStep(-1)}
-            aria-label="Zoom out"
-            title="Zoom out"
-          >
-            −
-          </button>
-          <span className="reader-zoom-readout" data-testid="zoom-readout">
-            {Math.round(effectiveScale * 100)}%
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => handleZoomStep(1)}
-            aria-label="Zoom in"
-            title="Zoom in"
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${viewState.zoomMode === 'fit-page' && viewState.viewMode !== 'fit-width' ? 'btn-active' : ''}`}
-            aria-pressed={viewState.zoomMode === 'fit-page' && viewState.viewMode !== 'fit-width'}
-            disabled={viewState.viewMode === 'fit-width'}
-            onClick={() => handleFitMode('fit-page')}
-          >
-            Fit Page
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${viewState.zoomMode === 'fit-width' ? 'btn-active' : ''}`}
-            aria-pressed={viewState.zoomMode === 'fit-width'}
-            onClick={() => handleFitMode('fit-width')}
-          >
-            Fit Width Zoom
-          </button>
-
-          <div className="bottom-divider" />
-
-          <button
-            type="button"
-            className={`btn btn-sm ${showSongInfo ? 'btn-active' : ''}`}
+            className={`btn btn-sm btn-icon ${showSongInfo ? 'btn-active' : ''}`}
             aria-pressed={showSongInfo}
+            aria-label="Song Info"
+            title="Song Info"
+            data-testid="song-info-toggle"
             onClick={() => setShowSongInfo((v) => !v)}
           >
-            Song Info
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
           </button>
-          <button type="button" className="btn btn-sm" onClick={onToggleFullScreen}>
-            {isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+          <button
+            type="button"
+            className={`btn btn-sm btn-icon ${isFullScreen ? 'btn-active' : ''}`}
+            aria-pressed={isFullScreen}
+            aria-label={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+            title={isFullScreen ? 'Exit Full Screen' : 'Full Screen'}
+            data-testid="fullscreen-toggle"
+            onClick={onToggleFullScreen}
+          >
+            {isFullScreen ? (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <line x1="14" y1="10" x2="21" y2="3" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            ) : (
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <line x1="21" y1="3" x2="14" y2="10" />
+                <line x1="3" y1="21" x2="10" y2="14" />
+              </svg>
+            )}
           </button>
         </div>
       </div>
@@ -864,77 +1290,84 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       {showSongInfo && (
         <div className="reader-info-drawer" data-testid="song-info-drawer">
           <div className="reader-info-meta">
-            <span>
-              <strong>PDF:</strong> {document?.originalFileName ?? 'Unknown'} (pp. {startPage}–
-              {endPage})
+            <span className="reader-info-item" title={`Key: ${keyLabel}`}>
+              <strong>Key:</strong> {keyLabel}
             </span>
-            <span>
-              <strong>Key:</strong> {song.key ? `${song.key.tonic} ${scaleName}` : 'Not set'}
+            <span className="reader-info-sep" aria-hidden>·</span>
+            <span className="reader-info-item" title={`Tuning: ${tuningLabel}`}>
+              <strong>Tuning:</strong> {tuningLabel}
             </span>
-            <span>
-              <strong>Tuning:</strong>{' '}
-              {tuningMeta ? tuningMeta.name : song.tuningId ? 'Missing tuning' : 'Not set'}
-              {song.capo > 0 ? ` · Capo ${song.capo}` : ''}
+            <span className="reader-info-sep" aria-hidden>·</span>
+            <span className="reader-info-item" title={`Tempo: ${tempoLabel}`}>
+              <strong>Tempo:</strong> {tempoLabel}
             </span>
-            <span>
-              <strong>Tempo:</strong> {song.targetBpm ? `${song.targetBpm} BPM` : '—'}
-              {song.timeSignature
-                ? ` · ${song.timeSignature.beats}/${song.timeSignature.unit}`
-                : ''}
-            </span>
-            {song.sections.length > 0 && (
-              <span className="row-wrap">
-                <strong>Sections:</strong>
-                {song.sections.map((sec) => (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={sec.page == null}
-                    onClick={() => {
-                      if (sec.page != null) {
-                        jumpToSongPage(docPageToSongPage(sec.page, startPage, endPage));
-                      }
-                    }}
-                  >
-                    {sec.name}
-                    {sec.page != null
-                      ? ` (p. ${docPageToSongPage(sec.page, startPage, endPage)})`
-                      : ''}
-                  </button>
-                ))}
-              </span>
-            )}
             {song.notes && (
-              <span>
-                <strong>Notes:</strong> {song.notes}
-              </span>
+              <>
+                <span className="reader-info-sep" aria-hidden>·</span>
+                <span className="reader-info-notes" title={song.notes}>
+                  <strong>Notes:</strong> {song.notes}
+                </span>
+              </>
             )}
           </div>
           <div className="reader-info-actions">
-            <button type="button" className="btn btn-sm" disabled={isReadOnly} onClick={onEditSong}>
-              Edit Song
-            </button>
             <button
               type="button"
               className="btn btn-sm"
-              disabled={isReadOnly}
-              onClick={onToggleArchive}
+              popoverTarget="song-info-more-popover"
+              data-testid="song-info-more"
             >
-              {song.archived ? 'Unarchive' : 'Archive'}
+              More
             </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              disabled={isReadOnly || songHasHistory}
-              title={
-                songHasHistory
-                  ? 'Songs with practice history cannot be permanently deleted; archive instead.'
-                  : 'Permanently delete this song'
-              }
-              onClick={onRequestDelete}
+            <div
+              id="song-info-more-popover"
+              popover="auto"
+              className="action-menu song-info-more-popover"
+              data-testid="song-info-more-popover"
             >
-              Delete
+              <div className="popover-detail-row">
+                <strong>PDF:</strong> {document?.originalFileName ?? 'Unknown'} (pp. {startPage}–
+                {endPage})
+              </div>
+              {song.sections.length > 0 && (
+                <div className="popover-detail-row">
+                  <strong>Sections:</strong>
+                  <div className="popover-section-jumps">
+                    {song.sections.map((sec) => {
+                      const targetPage =
+                        sec.page != null ? docPageToSongPage(sec.page, startPage, endPage) : null;
+                      return (
+                        <button
+                          key={sec.id}
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={targetPage == null}
+                          popoverTarget="song-info-more-popover"
+                          popoverTargetAction="hide"
+                          onClick={() => {
+                            if (targetPage != null) {
+                              jumpToSongPage(targetPage);
+                            }
+                          }}
+                        >
+                          {sec.name}
+                          {targetPage != null ? ` (p. ${targetPage})` : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {song.notes ? (
+                <div className="popover-detail-row popover-detail-notes">
+                  <strong>Notes:</strong> {song.notes}
+                </div>
+              ) : (
+                <div className="popover-detail-row muted">No notes</div>
+              )}
+            </div>
+            <button type="button" className="btn btn-sm" disabled={isReadOnly} onClick={onEditSong}>
+              Edit Song
             </button>
           </div>
         </div>
@@ -985,10 +1418,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   pdfDoc={pdfDoc}
                   docPage={docPage}
                   songPage={songPage}
-                  containerWidth={stageSize.width}
+                  containerWidth={stageSize.clientWidth}
                   zoomMode={viewState.zoomMode}
                   customZoom={viewState.zoom}
-                  onBecomeVisible={handleFitWidthVisiblePage}
+                  defaultPageDims={defaultPageDims}
+                  onReportScale={handleFitWidthReportScale}
+                  onSlotRendered={handleFitWidthSlotRendered}
                   registerEl={registerFitWidthEl}
                 />
               );

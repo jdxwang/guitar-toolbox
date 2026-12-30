@@ -160,6 +160,17 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
 
   const fretLineX = (physicalFret: number): number => openColWidth + physicalFret * fretWidth;
 
+  const activeScaleName = grid.scale.name;
+  const activeTuningFullLabel = `${activeTuning.name} (${activeTuning.notes.join(' ')})`;
+  const keyReadoutPrefix = pitchView === 'written' ? 'Written' : 'Actual';
+  const keyReadoutMain = `${keyReadoutPrefix}: ${grid.displayedTonic} ${grid.scale.name}`;
+  const keyReadoutNotes = `(${grid.displayedScaleNotes.join(' ')})`;
+  const keyReadoutSounds =
+    pitchView === 'written' && grid.actualTonic !== grid.writtenTonic
+      ? ` · Sounds as ${grid.actualTonic} ${grid.scale.name}`
+      : '';
+  const keyReadoutFullTitle = `${keyReadoutMain} ${keyReadoutNotes}${keyReadoutSounds}`;
+
   return (
     <section
       className="fretboard-drawer"
@@ -167,7 +178,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
       data-testid="fretboard-drawer"
     >
       <div className="fretboard-toolbar">
-        <div className="fretboard-controls">
+        <div className="fretboard-controls fretboard-controls-primary">
           <label className="fretboard-inline-control">
             <span>Key</span>
             <select
@@ -187,8 +198,9 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
           <label className="fretboard-inline-control">
             <span>Scale</span>
             <select
-              className="select"
+              className="select fretboard-scale-select"
               aria-label="Fretboard scale"
+              title={activeScaleName}
               value={explore.scaleId}
               onChange={(e) => onChangeExplore({ ...explore, scaleId: e.target.value })}
             >
@@ -203,8 +215,9 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
           <label className="fretboard-inline-control">
             <span>Tuning</span>
             <select
-              className="select"
+              className="select fretboard-tuning-select"
               aria-label="Fretboard tuning"
+              title={activeTuningFullLabel}
               value={activeTuning.id}
               onChange={(e) => onChangeExplore({ ...explore, tuningId: e.target.value })}
             >
@@ -215,31 +228,6 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               ))}
             </select>
           </label>
-
-          {!isReadOnly && !settingsReadOnly && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setCustomFormOpen((v) => !v)}
-              title="Add or manage custom tunings"
-            >
-              {customFormOpen ? 'Cancel Custom' : '+ Tuning'}
-            </button>
-          )}
-
-          {activeTuning.isCustom && !isReadOnly && !settingsReadOnly && (
-            <button
-              type="button"
-              className="btn btn-sm btn-danger"
-              onClick={() => {
-                setDrawerError(null);
-                onRequestDeleteCustomTuning(activeTuning);
-              }}
-              title="Delete selected custom tuning"
-            >
-              Delete tuning
-            </button>
-          )}
 
           <label className="fretboard-inline-control">
             <span>Capo</span>
@@ -257,24 +245,182 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             </select>
           </label>
 
-          <label className="fretboard-inline-control">
-            <span>Frets</span>
-            <select
-              className="select"
-              aria-label="Fret count"
-              value={fretCount}
-              onChange={(e) => setFretCount(Number(e.target.value) as FretCount)}
-            >
-              {FRET_COUNT_OPTIONS.map((fc) => (
-                <option key={fc} value={fc}>
-                  {fc}
-                </option>
-              ))}
-            </select>
-          </label>
+          <button
+            type="button"
+            className={`btn btn-sm ${windowEnabled || customFormOpen ? 'btn-active' : ''}`}
+            popoverTarget="fretboard-more-popover"
+            data-testid="fretboard-more"
+          >
+            More
+          </button>
+
+          <div
+            id="fretboard-more-popover"
+            popover="auto"
+            className="action-menu fretboard-more-popover"
+            data-testid="fretboard-more-popover"
+          >
+            <div className="fretboard-more-section">
+              <label className="fretboard-inline-control">
+                <span>Frets</span>
+                <select
+                  className="select"
+                  aria-label="Fret count"
+                  value={fretCount}
+                  onChange={(e) => setFretCount(Number(e.target.value) as FretCount)}
+                >
+                  {FRET_COUNT_OPTIONS.map((fc) => (
+                    <option key={fc} value={fc}>
+                      {fc}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className="bottom-menu-divider" />
+
+            <div className="fretboard-more-section">
+              <label className="checkbox-label text-xs">
+                <input
+                  type="checkbox"
+                  checked={windowEnabled}
+                  onChange={(e) => setWindowEnabled(e.target.checked)}
+                  data-testid="fretboard-window-toggle"
+                />
+                Fret window
+              </label>
+              {windowEnabled && (
+                <div className="fretboard-window-controls">
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-icon"
+                    aria-label="Shift fret window left"
+                    disabled={clampedWindowStart <= 0}
+                    onClick={() => setWindowStart(Math.max(0, clampedWindowStart - 1))}
+                  >
+                    ◀
+                  </button>
+                  <span className="muted text-xs" data-testid="fretboard-window-range">
+                    Frets {clampedWindowStart}–{windowEnd}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-icon"
+                    aria-label="Shift fret window right"
+                    disabled={clampedWindowStart >= maxWindowStart}
+                    onClick={() => setWindowStart(Math.min(maxWindowStart, clampedWindowStart + 1))}
+                  >
+                    ▶
+                  </button>
+                  <select
+                    className="select select-inline-xs"
+                    aria-label="Fret window width"
+                    value={windowWidth}
+                    onChange={(e) => setWindowWidth(Number(e.target.value) as 4 | 5 | 6)}
+                  >
+                    <option value={4}>4 frets</option>
+                    <option value={5}>5 frets</option>
+                    <option value={6}>6 frets</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {!isReadOnly && !settingsReadOnly && (
+              <>
+                <div className="bottom-menu-divider" />
+                <div className="fretboard-more-section">
+                  <div className="row-xs">
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setCustomFormOpen((v) => !v)}
+                      title="Add or manage custom tunings"
+                    >
+                      {customFormOpen ? 'Cancel Custom' : '+ Tuning'}
+                    </button>
+                    {activeTuning.isCustom && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        popoverTarget="fretboard-more-popover"
+                        popoverTargetAction="hide"
+                        onClick={() => {
+                          setDrawerError(null);
+                          onRequestDeleteCustomTuning(activeTuning);
+                        }}
+                        title="Delete selected custom tuning"
+                      >
+                        Delete tuning
+                      </button>
+                    )}
+                  </div>
+                  {customFormOpen && (
+                    <form
+                      className="fretboard-custom-form"
+                      onSubmit={(e) => void handleSaveCustomSubmit(e)}
+                      data-testid="custom-tuning-form"
+                    >
+                      <input
+                        type="text"
+                        className="input"
+                        aria-label="Custom tuning name"
+                        placeholder="Tuning name (e.g. Open C)"
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="input"
+                        aria-label="Custom tuning notes"
+                        placeholder="6 notes low-to-high (e.g. C G C G C E)"
+                        value={customNotesText}
+                        onChange={(e) => setCustomNotesText(e.target.value)}
+                      />
+                      <div className="row-between">
+                        <label className="fretboard-inline-control">
+                          <span>Written shift</span>
+                          <input
+                            type="number"
+                            className="input input-tuning-strings"
+                            aria-label="Custom tuning written shift"
+                            min={-12}
+                            max={12}
+                            value={customShift}
+                            onChange={(e) => setCustomShift(Number(e.target.value) || 0)}
+                          />
+                        </label>
+                        <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
+                          Save Tuning
+                        </button>
+                      </div>
+                      {customError && <span className="error-text">{customError}</span>}
+                    </form>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
-        <div className="fretboard-controls">
+        <button type="button" className="btn btn-sm" onClick={onClose} title="Hide fretboard (F)">
+          Hide
+        </button>
+      </div>
+
+      <div className="fretboard-subbar">
+        <div
+          className="fretboard-key-readout"
+          data-testid="fretboard-key-readout"
+          title={keyReadoutFullTitle}
+        >
+          <strong>{keyReadoutMain}</strong>{' '}
+          <span className="muted">{keyReadoutNotes}</span>
+          {keyReadoutSounds && <span className="muted">{keyReadoutSounds}</span>}
+        </div>
+
+        <div className="fretboard-controls fretboard-controls-secondary">
           <SegmentedControl<FretboardPitchView>
             ariaLabel="Pitch view"
             size="sm"
@@ -318,72 +464,6 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               {saving ? 'Saving…' : 'Save to song'}
             </button>
           )}
-
-          <button type="button" className="btn btn-sm" onClick={onClose} title="Hide fretboard (F)">
-            Hide
-          </button>
-        </div>
-      </div>
-
-      <div className="fretboard-subbar">
-        <div className="fretboard-key-readout" data-testid="fretboard-key-readout">
-          <strong>
-            {pitchView === 'written' ? 'Written' : 'Actual'}: {grid.displayedTonic}{' '}
-            {grid.scale.name}
-          </strong>
-          <span className="muted">({grid.displayedScaleNotes.join(' ')})</span>
-          {pitchView === 'written' && grid.actualTonic !== grid.writtenTonic && (
-            <span className="muted">
-              · Sounds as {grid.actualTonic} {grid.scale.name}
-            </span>
-          )}
-        </div>
-
-        <div className="fretboard-window-controls">
-          <label className="checkbox-label text-xs">
-            <input
-              type="checkbox"
-              checked={windowEnabled}
-              onChange={(e) => setWindowEnabled(e.target.checked)}
-              data-testid="fretboard-window-toggle"
-            />
-            Fret window
-          </label>
-          {windowEnabled && (
-            <>
-              <button
-                type="button"
-                className="btn btn-sm btn-icon"
-                aria-label="Shift fret window left"
-                disabled={clampedWindowStart <= 0}
-                onClick={() => setWindowStart(Math.max(0, clampedWindowStart - 1))}
-              >
-                ◀
-              </button>
-              <span className="muted text-xs" data-testid="fretboard-window-range">
-                Frets {clampedWindowStart}–{windowEnd}
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm btn-icon"
-                aria-label="Shift fret window right"
-                disabled={clampedWindowStart >= maxWindowStart}
-                onClick={() => setWindowStart(Math.min(maxWindowStart, clampedWindowStart + 1))}
-              >
-                ▶
-              </button>
-              <select
-                className="select select-inline-xs"
-                aria-label="Fret window width"
-                value={windowWidth}
-                onChange={(e) => setWindowWidth(Number(e.target.value) as 4 | 5 | 6)}
-              >
-                <option value={4}>4 frets</option>
-                <option value={5}>5 frets</option>
-                <option value={6}>6 frets</option>
-              </select>
-            </>
-          )}
         </div>
       </div>
 
@@ -400,47 +480,6 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             </button>
           </div>
         </div>
-      )}
-
-      {customFormOpen && (
-        <form
-          className="fretboard-custom-form"
-          onSubmit={(e) => void handleSaveCustomSubmit(e)}
-          data-testid="custom-tuning-form"
-        >
-          <input
-            type="text"
-            className="input input-tuning-name"
-            aria-label="Custom tuning name"
-            placeholder="Tuning name (e.g. Open C)"
-            value={customName}
-            onChange={(e) => setCustomName(e.target.value)}
-          />
-          <input
-            type="text"
-            className="input input-tuning-notes"
-            aria-label="Custom tuning notes"
-            placeholder="6 notes low-to-high (e.g. C G C G C E)"
-            value={customNotesText}
-            onChange={(e) => setCustomNotesText(e.target.value)}
-          />
-          <label className="fretboard-inline-control">
-            <span>Written shift</span>
-            <input
-              type="number"
-              className="input input-tuning-strings"
-              aria-label="Custom tuning written shift"
-              min={-12}
-              max={12}
-              value={customShift}
-              onChange={(e) => setCustomShift(Number(e.target.value) || 0)}
-            />
-          </label>
-          <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>
-            Save Tuning
-          </button>
-          {customError && <span className="error-text">{customError}</span>}
-        </form>
       )}
 
       <div className="fretboard-scroll">
