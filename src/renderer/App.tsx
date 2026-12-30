@@ -142,6 +142,7 @@ export const App: React.FC = () => {
   const libraryRef = useRef(library);
   const editorStateRef = useRef(editorState);
   const bottomMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const historyBtnRef = useRef<HTMLButtonElement>(null);
   const deleteSongCancelRef = useRef<HTMLButtonElement>(null);
   const deleteTuningCancelRef = useRef<HTMLButtonElement>(null);
   const deletePresetCancelRef = useRef<HTMLButtonElement>(null);
@@ -1107,11 +1108,6 @@ export const App: React.FC = () => {
     return library.documents.find((d) => d.id === docId) ?? null;
   }, [library, selectedSong]);
 
-  const songHasHistory = useMemo(() => {
-    if (!library || !selectedSong) return false;
-    return library.songIdsWithHistory.includes(selectedSong.id);
-  }, [library, selectedSong]);
-
   const handleChooseFolder = async () => {
     try {
       const folder = await window.guitarToolbox.chooseLibraryFolder();
@@ -1854,12 +1850,9 @@ export const App: React.FC = () => {
               onRegisterJump={handleRegisterJump}
               shortcutsDisabled={hasModalOpen}
               isReadOnly={isReadOnly}
-              songHasHistory={songHasHistory}
               isFullScreen={isFullScreen}
               onToggleFullScreen={handleToggleFullScreen}
               onEditSong={() => openEditor({ mode: 'edit', song: selectedSong })}
-              onToggleArchive={() => void handleToggleArchive(selectedSong)}
-              onRequestDelete={() => handleRequestDelete(selectedSong)}
             />
           ) : (
             <div className="main-scroll">
@@ -2086,16 +2079,6 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="action-menu-item"
-                  data-testid="history-open"
-                  popoverTarget="bottom-bar-menu"
-                  popoverTargetAction="hide"
-                  onClick={() => setHistoryOpen(true)}
-                >
-                  History ({library.practiceRecords.length})
-                </button>
-                <button
-                  type="button"
-                  className="action-menu-item"
                   popoverTarget="bottom-bar-menu"
                   popoverTargetAction="hide"
                   onClick={() => void handleSwitchLibrary()}
@@ -2113,6 +2096,19 @@ export const App: React.FC = () => {
               onClick={() => void handleToggleTheme()}
             >
               {theme === 'light' ? 'Dark Theme' : 'Light Theme'}
+            </button>
+            <button
+              type="button"
+              className="action-menu-item action-menu-check"
+              role="menuitemcheckbox"
+              aria-checked={startTimerWithMetronome}
+              data-testid="auto-timer-toggle"
+              onClick={() => void handleToggleStartTimerWithMetronome(!startTimerWithMetronome)}
+            >
+              <span className="menu-check-mark" aria-hidden>
+                {startTimerWithMetronome ? '✓' : ''}
+              </span>
+              <span>Start timer with metronome</span>
             </button>
           </div>
         </div>
@@ -2136,13 +2132,31 @@ export const App: React.FC = () => {
         <div className="bottom-bar-group bottom-right">
           <button
             type="button"
-            className={`btn btn-sm ${fretboardOpen ? 'btn-active' : ''}`}
+            className={`btn btn-sm btn-icon ${fretboardOpen ? 'btn-active' : ''}`}
             aria-pressed={fretboardOpen}
+            aria-label="Fretboard"
             onClick={() => setFretboardOpen((v) => !v)}
             data-testid="fretboard-toggle"
             title="Show or hide fretboard (F)"
           >
-            Fretboard
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden
+            >
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <line x1="9" y1="5" x2="9" y2="19" />
+              <line x1="15" y1="5" x2="15" y2="19" />
+              <line x1="3" y1="9.5" x2="21" y2="9.5" />
+              <line x1="3" y1="14.5" x2="21" y2="14.5" />
+              <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
           </button>
           <div className="timer-bar" data-testid="timer-bar">
             <span
@@ -2176,18 +2190,34 @@ export const App: React.FC = () => {
                 Finish
               </button>
             )}
-            <label
-              className="checkbox-label text-xs muted"
-              title="Automatically start timer when metronome starts"
-            >
-              <input
-                type="checkbox"
-                checked={startTimerWithMetronome}
-                onChange={(e) => void handleToggleStartTimerWithMetronome(e.target.checked)}
-              />
-              Auto
-            </label>
           </div>
+          {library && (
+            <button
+              ref={historyBtnRef}
+              type="button"
+              className="btn btn-sm bottom-history-btn"
+              data-testid="history-open"
+              aria-label={`History (${library.practiceRecords.length})`}
+              title={`Practice history (${library.practiceRecords.length})`}
+              onClick={() => setHistoryOpen(true)}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden
+              >
+                <circle cx="12" cy="12" r="9" />
+                <polyline points="12 7 12 12 15.5 14" />
+              </svg>
+              <span className="bottom-history-count">{library.practiceRecords.length}</span>
+            </button>
+          )}
         </div>
       </footer>
 
@@ -2655,7 +2685,7 @@ export const App: React.FC = () => {
           songs={library.songs}
           initialSongId={selectedSong?.id ?? null}
           isReadOnly={isReadOnly}
-          returnFocusRef={bottomMenuBtnRef}
+          returnFocusRef={historyBtnRef}
           onCreateManual={handleCreateManualRecord}
           onUpdateRecord={handleUpdatePracticeRecord}
           onDeleteRecord={handleDeletePracticeRecord}

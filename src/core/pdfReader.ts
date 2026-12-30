@@ -134,12 +134,73 @@ export function formatPageIndicator(
   if (viewMode === 'two-page') {
     const visible = getVisibleSongPages(currentPage, safeTotal, 'two-page');
     if (visible.length === 2) {
-      return `Pages ${visible[0]}–${visible[1]} of ${safeTotal}`;
+      return `${visible[0]}–${visible[1]} / ${safeTotal}`;
     }
-    return `Page ${visible[0] ?? 1} of ${safeTotal}`;
+    return `${visible[0] ?? 1} / ${safeTotal}`;
   }
   const clamped = clampSongPage(currentPage, safeTotal);
-  return `Page ${clamped} of ${safeTotal}`;
+  return `${clamped} / ${safeTotal}`;
+}
+
+export interface ScrollPageMetric {
+  page: number;
+  top: number;
+  bottom: number;
+}
+
+export interface PickActiveScrollPageOptions {
+  /** True when the scroll container is scrolled to its bottom edge. */
+  atBottom?: boolean;
+  /** Current scrollTop of the scroll container. */
+  scrollTop?: number;
+  /** Page explicitly jumped to via arrow key or section jump; stays active while visible. */
+  pinnedPage?: number | null;
+}
+
+/**
+ * Picks the active song page in continuous scroll view from each page slot's
+ * vertical bounds relative to the scroll viewport (top = 0 is viewport top).
+ * Uses a viewport anchor line rather than a fixed fraction of page height so
+ * tall pages that exceed the viewport height still track accurately.
+ */
+export function pickActiveScrollPage(
+  pages: ScrollPageMetric[],
+  viewportHeight: number,
+  options: PickActiveScrollPageOptions = {}
+): number | null {
+  if (pages.length === 0) return null;
+
+  const { atBottom = false, scrollTop = 0, pinnedPage = null } = options;
+
+  if (pinnedPage != null) {
+    const pinned = pages.find((p) => p.page === pinnedPage);
+    if (pinned && pinned.bottom > 0 && pinned.top < viewportHeight) {
+      return pinned.page;
+    }
+  }
+
+  if (atBottom && scrollTop > 0) {
+    return pages[pages.length - 1]!.page;
+  }
+
+  const anchor = Math.max(0, viewportHeight * 0.35);
+
+  for (const p of pages) {
+    if (p.top <= anchor && p.bottom >= anchor) {
+      return p.page;
+    }
+  }
+
+  let best = pages[0]!;
+  let bestDist = Infinity;
+  for (const p of pages) {
+    const dist = p.bottom < anchor ? anchor - p.bottom : p.top - anchor;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = p;
+    }
+  }
+  return best.page;
 }
 
 export function stepZoom(currentScale: number, direction: -1 | 1): number {
