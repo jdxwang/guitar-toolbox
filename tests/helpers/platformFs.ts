@@ -73,3 +73,9 @@ export async function makeFolderUnreadable(dirPath: string): Promise<void> {
   if (isWindows) icacls(dirPath, '/deny', `${EVERYONE_SID}:(RD)`);
   else await fs.chmod(dirPath, 0o000);
 }
+
+/** Stops a process at once. On Windows, Playwright starts the app through a shell, so stop its children too. */
+export function killProcessTree(pid: number): void {
+  if (isWindows) execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
+  else process.kill(pid);
+}

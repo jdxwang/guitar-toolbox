@@ -10,7 +10,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { makeFileUnreadable, renameWhenReleased, restoreFileAccess } from '../helpers/platformFs';
+import {
+  killProcessTree,
+  makeFileUnreadable,
+  makeFolderUnreadable,
+  renameWhenReleased,
+  restoreFileAccess,
+  restoreFolderAccess,
+} from '../helpers/platformFs';
 
 interface Harness {
   tmpRoot: string;
@@ -32,9 +39,17 @@ async function createHarness(name: string): Promise<Harness> {
           GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
         },
       });
-      const page = await app.firstWindow();
-      await page.waitForLoadState('domcontentloaded');
-      return { app, page };
+      try {
+        const page = await app.firstWindow();
+        await page.waitForLoadState('domcontentloaded');
+        return { app, page };
+      } catch (err) {
+        // Don't leave an app without a window running
+        const exited = once(app.process(), 'exit');
+        killProcessTree(app.process().pid!);
+        await exited;
+        throw err;
+      }
     },
   };
 }
@@ -624,6 +639,106 @@ test('Closing, quitting and reloading ask only when there are unsaved edits', as
     await exited;
   } finally {
     await app.close().catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('An unreadable config still opens a window, and is neither replaced nor forgotten', async () => {
+  const { tmpRoot, libraryDir, launch } = await createHarness('unreadable-config');
+  const userData = path.join(tmpRoot, 'userData');
+  const configPath = path.join(userData, 'config.json');
+  let { app, page } = await launch();
+  try {
+    await createLibrary(page, libraryDir);
+    await page.evaluate(() => window.guitarToolbox.setTheme('dark'));
+    await app.close();
+    const saved = await fs.readFile(configPath, 'utf8');
+    expect(JSON.parse(saved)).toMatchObject({ theme: 'dark', libraryPath: libraryDir });
+
+    await makeFileUnreadable(configPath);
+    ({ app, page } = await launch());
+    await expect(page.getByLabel('Or enter a library folder path')).toBeVisible();
+    await expect(page.getByRole('alert')).toContainText('config.json');
+
+    // Saving a preference must fail rather than replace the file with defaults
+    const saveResult = await page.evaluate(() =>
+      window.guitarToolbox.setTheme('light').then(
+        () => 'saved',
+        () => 'failed'
+      )
+    );
+    expect(saveResult).toBe('failed');
+
+    await restoreFileAccess(configPath);
+    expect(await fs.readFile(configPath, 'utf8')).toBe(saved);
+    expect((await fs.readdir(userData)).filter((name) => name.includes('.corrupt-'))).toEqual([]);
+
+    // Once the file can be read again, the saved settings and library come back
+    await page.reload();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  } finally {
+    await app.close().catch(() => {});
+    await restoreFileAccess(configPath).catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Reopening the library moves a running timer to the remembered song it restores', async () => {
+  const { tmpRoot, libraryDir, launch } = await createHarness('restored-song');
+  const userData = path.join(tmpRoot, 'userData');
+  const songsDir = path.join(libraryDir, 'songs');
+  const pdfPath = path.join(tmpRoot, 'Restored.pdf');
+  await createPdf(pdfPath, 'Restored');
+  let { app, page } = await launch();
+  try {
+    await createLibrary(page, libraryDir);
+    await addSongs(page, pdfPath, ['Restored Song']);
+    await page.getByRole('button', { name: /Restored Song/ }).click();
+    await expect(page.getByTestId('pdf-reader')).toBeVisible();
+    const readSelectedSongId = async (): Promise<string | undefined> => {
+      const config = JSON.parse(await fs.readFile(path.join(userData, 'config.json'), 'utf8'));
+      return config.selectedSong?.songId;
+    };
+    await expect.poll(readSelectedSongId).toBeTruthy();
+    const songId = (await readSelectedSongId())!;
+    await app.close();
+
+    // The songs can't be listed, so the timer starts without one
+    await makeFolderUnreadable(songsDir);
+    ({ app, page } = await launch());
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await page.getByTestId('timer-toggle').click();
+    await page.waitForTimeout(1200);
+
+    await restoreFolderAccess(songsDir);
+    await loseLock(page, libraryDir);
+    await page.getByRole('button', { name: 'Reopen Library' }).click();
+    await expect(page.getByTestId('pdf-reader')).toBeVisible();
+    await expect(page.getByTestId('timer-toggle')).toHaveText('Pause');
+
+    // The recovery file follows at once, without waiting for the 10-second save
+    await expect
+      .poll(
+        async () => {
+          const name = (await fs.readdir(userData)).find((file) => file.startsWith('recovery-'));
+          if (!name) return null;
+          const snapshot = JSON.parse(await fs.readFile(path.join(userData, name), 'utf8'));
+          return snapshot.currentDraft?.activity;
+        },
+        { timeout: 4000 }
+      )
+      .toEqual({ type: 'song', songId, sectionId: null });
+
+    await page.waitForTimeout(1200);
+    await page.getByTestId('timer-stop').click();
+    const saveModal = page.getByTestId('practice-save-modal');
+    await expect(saveModal.getByTestId(/^practice-draft-row-/)).toHaveCount(2);
+    await expect(saveModal.getByTestId('practice-draft-row-0')).toContainText('General practice');
+    await expect(saveModal.getByTestId('practice-draft-row-1')).toContainText('Restored Song');
+  } finally {
+    await app.close().catch(() => {});
+    await restoreFolderAccess(songsDir).catch(() => {});
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
