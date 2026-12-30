@@ -109,7 +109,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     // page stays 3, and no extra Intro practice record is created.
     const sectionSelect = page.getByLabel('Section', { exact: true });
     await sectionSelect.selectOption('sec-solo');
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 3 of 5');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
 
     await page.getByTestId('timer-toggle').click();
     await page.waitForTimeout(1100);
@@ -118,14 +118,14 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await page.keyboard.press('ArrowUp');
     await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
     await expect(sectionSelect).toHaveValue('sec-solo');
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 3 of 5');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
 
     // 1b. With section select still focused, ArrowRight / ArrowLeft turn pages without changing section
     await page.keyboard.press('ArrowRight');
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 4 of 5');
+    await expect(page.getByTestId('page-indicator')).toHaveText('4 / 5');
     await expect(sectionSelect).toHaveValue('sec-solo');
     await page.keyboard.press('ArrowLeft');
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 3 of 5');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
     await expect(sectionSelect).toHaveValue('sec-solo');
 
     // Stop timer -> Save Practice Session modal opens with ONLY 1 record (Solo)
@@ -145,25 +145,19 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await saveModal.getByRole('button', { name: 'Confirm Discard All' }).click();
     await expect(saveModal).not.toBeVisible();
 
-    // 1c. Click Auto checkbox, press Space -> metronome starts/stops, checkbox does NOT toggle
-    const autoCheckbox = page.getByLabel('Auto');
-    await autoCheckbox.click();
-    await expect(autoCheckbox).toBeChecked();
-    await expect(autoCheckbox).toBeFocused();
+    // 1c. Click a checkbox in the main window (Archived), press Space -> metronome starts/stops, checkbox does NOT toggle
+    const archivedCheckbox = page.getByLabel('Archived');
+    await archivedCheckbox.click();
+    await expect(archivedCheckbox).toBeChecked();
+    await expect(archivedCheckbox).toBeFocused();
     await page.keyboard.press('Space');
     await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
-    await expect(autoCheckbox).toBeChecked();
+    await expect(archivedCheckbox).toBeChecked();
     await page.keyboard.press('Space');
     await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
-    await expect(autoCheckbox).toBeChecked();
-    // Uncheck Auto and stop/discard the timer that Auto started
-    await autoCheckbox.click();
-    await expect(autoCheckbox).not.toBeChecked();
-    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
-    await page.getByTestId('timer-stop').click();
-    await saveModal.getByRole('button', { name: 'Discard Session' }).click();
-    await saveModal.getByRole('button', { name: 'Confirm Discard All' }).click();
-    await expect(saveModal).not.toBeVisible();
+    await expect(archivedCheckbox).toBeChecked();
+    await archivedCheckbox.click();
+    await expect(archivedCheckbox).not.toBeChecked();
 
     // 1d. Focus Song Info button via Tab/keyboard: Space toggles metronome (not Song Info), Enter opens Song Info
     const songInfoBtn = page.getByRole('button', { name: 'Song Info' });
@@ -254,19 +248,18 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await expect(editorDialog).not.toBeVisible();
     await expect(editSongBtn).toBeFocused();
 
-    // History modal: Escape closes when clean and returns focus to gear menu button
+    // History modal: Escape closes when clean and returns focus to History button
     const menuBtn = page.getByTestId('bottom-menu-toggle');
-    await menuBtn.click();
-    await page.getByTestId('history-open').click();
+    const historyBtn = page.getByTestId('history-open');
+    await historyBtn.click();
     const historyDialog = page.getByTestId('practice-history-modal');
     await expect(historyDialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(historyDialog).not.toBeVisible();
-    await expect(menuBtn).toBeFocused();
+    await expect(historyBtn).toBeFocused();
 
     // History modal: unchanged manual form closes immediately; dirty form warns on Cancel, Close, Escape
-    await menuBtn.click();
-    await page.getByTestId('history-open').click();
+    await historyBtn.click();
     await expect(historyDialog).toBeVisible();
     await historyDialog.getByRole('button', { name: '+ Manual Entry' }).click();
     await expect(page.getByTestId('practice-record-form')).toBeVisible();
@@ -288,7 +281,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await expect(discardModal).toBeVisible();
     await discardModal.getByRole('button', { name: 'Discard' }).click();
     await expect(historyDialog).not.toBeVisible();
-    await expect(menuBtn).toBeFocused();
+    await expect(historyBtn).toBeFocused();
 
     // Delete Song modal: Cancel focused first, Escape closes, focus returns to song actions button
     const firstSongMenuBtn = page
@@ -341,11 +334,13 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
 
     // 4b. Custom tuning in use (even by an archived song) is blocked with song list
     await page.getByTestId('fretboard-toggle').click();
+    await page.getByTestId('fretboard-more').click();
     await page.getByRole('button', { name: '+ Tuning' }).click();
     await page.getByLabel('Custom tuning name').fill('Open C');
     await page.getByLabel('Custom tuning notes').fill('C G C G C E');
     await page.getByRole('button', { name: 'Save Tuning' }).click();
     await expect(page.getByRole('button', { name: 'Delete tuning' })).toBeVisible();
+    await page.keyboard.press('Escape');
 
     // Save Open C to Dangling Tuning Song and archive that song
     await page.getByTestId('fretboard-save-to-song').click();
@@ -355,6 +350,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await page.locator('.action-menu:popover-open').getByRole('button', { name: 'Archive' }).click();
 
     // Try deleting Open C -> blocked modal lists the archived song
+    await page.getByTestId('fretboard-more').click();
     await page.getByRole('button', { name: 'Delete tuning' }).click();
     const tuningInUseModal = page.getByTestId('tuning-in-use-modal');
     await expect(tuningInUseModal).toBeVisible();
@@ -376,6 +372,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     });
     expect(openCOptionVal).toBeTruthy();
     await page.getByLabel('Fretboard tuning').selectOption(openCOptionVal);
+    await page.getByTestId('fretboard-more').click();
     await page.getByRole('button', { name: 'Delete tuning' }).click();
     const deleteTuningModal = page.getByTestId('delete-tuning-modal');
     await expect(deleteTuningModal).toBeVisible();
@@ -386,6 +383,7 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await expect(page.getByLabel('Fretboard tuning')).toHaveValue(openCOptionVal);
 
     // Confirm deletion
+    await page.getByTestId('fretboard-more').click();
     await page.getByRole('button', { name: 'Delete tuning' }).click();
     await deleteTuningModal.getByRole('button', { name: 'Delete Tuning' }).click();
     await expect(deleteTuningModal).not.toBeVisible();

@@ -104,15 +104,17 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     await expect(songList.getByText('Song Two')).toBeVisible();
     await expect(songList.getByText('Song Three')).toBeVisible();
 
-    // Select Song Two and verify Song Info drawer shows metadata & section
+    // Select Song Two and verify Song Info drawer shows metadata and More popover shows PDF range
     await songList.getByText('Song Two').click();
     await expect(pageA.getByTestId('pdf-reader')).toBeVisible();
     await pageA.getByRole('button', { name: 'Song Info' }).click();
     const infoDrawer = pageA.getByTestId('song-info-drawer');
-    await expect(infoDrawer.getByText('pp. 4–7')).toBeVisible();
     await expect(infoDrawer.getByText('E Natural Minor (Aeolian)')).toBeVisible();
     await expect(infoDrawer.getByText('Half step down')).toBeVisible();
-    await expect(infoDrawer.getByRole('button', { name: /Solo/ })).toBeVisible();
+    await pageA.getByTestId('song-info-more').click();
+    await expect(pageA.getByTestId('song-info-more-popover')).toContainText('pp. 4–7');
+    await pageA.keyboard.press('Escape');
+    await expect(pageA.getByLabel('Section')).toContainText('Solo');
 
     // Test L shortcut: does NOT hide sidebar while typing in search box
     const searchInput = pageA.getByLabel('Search songs');
@@ -129,10 +131,10 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     await pageA.keyboard.press('l');
     await expect(pageA.getByRole('complementary', { name: 'Library' })).toBeVisible();
 
-    // Archive Song Three and verify hidden until "Archived" checked
-    await songList.getByText('Song Three').click();
-    await pageA.getByRole('button', { name: 'Song Info' }).click();
-    await pageA.getByRole('button', { name: 'Archive', exact: true }).click();
+    // Archive Song Three from its sidebar actions menu and verify hidden until "Archived" checked
+    const songThreeRow = pageA.locator('.song-row').filter({ hasText: 'Song Three' });
+    await songThreeRow.getByRole('button', { name: 'Song actions' }).click();
+    await pageA.locator('.action-menu:popover-open').getByRole('button', { name: 'Archive', exact: true }).click();
     await expect(songList.getByText('Song Three')).not.toBeVisible();
     await pageA.getByLabel('Archived').check();
     await expect(songList.getByText('Song Three')).toBeVisible();
@@ -496,7 +498,7 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
     await expect(tempo).toHaveValue('90');
     await expect(timerToggle).toHaveText('Pause');
 
-    // Neither song in this session can be deleted, from the menu or the reader
+    // Neither song in this session can be deleted from the menu
     for (const title of ['Gamma', 'Beta']) {
       await actions(title).click();
       await item(title, 'Delete').click();
@@ -504,19 +506,8 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
       await expect(deleteDialog).not.toBeVisible();
       await page.getByRole('button', { name: 'Dismiss' }).click();
     }
-    const readerDelete = page
-      .getByTestId('song-info-drawer')
-      .getByRole('button', { name: 'Delete', exact: true });
-    for (const title of ['Gamma', 'Beta']) {
-      await row(title).getByText(title).click();
-      await page.getByRole('button', { name: 'Song Info' }).click();
-      await readerDelete.click();
-      await expect(blockedMessage).toBeVisible();
-      await expect(deleteDialog).not.toBeVisible();
-      await page.getByRole('button', { name: 'Dismiss' }).click();
-    }
 
-    // After discarding the session, both ways work again
+    // After discarding the session, deleting from the menu works again
     await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
     await page.getByTestId('timer-stop').click();
     const savePanel = page.getByTestId('practice-save-modal');
@@ -524,7 +515,8 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
     await savePanel.getByRole('button', { name: 'Confirm Discard All' }).click();
     await expect(savePanel).not.toBeVisible();
 
-    await readerDelete.click();
+    await actions('Beta').click();
+    await item('Beta', 'Delete').click();
     await deleteDialog.getByRole('button', { name: 'Delete Permanently' }).click();
     await expect(row('Beta')).toHaveCount(0);
     await actions('Gamma').click();
@@ -714,7 +706,10 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
         capo: 0,
         targetBpm: 90,
         timeSignature: { beats: 4, unit: 4 },
-        sections: [],
+        sections: [
+          { id: 'sec-intro', name: 'Intro', page: 1, targetBpm: 90 },
+          { id: 'sec-solo', name: 'Solo', page: 3, targetBpm: 110 },
+        ],
         notes: '',
       });
       await api.reloadLibrary();
@@ -722,7 +717,7 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
     await page.reload();
     await page.getByTestId('song-list').getByText('Resize Tune').click();
     const pageIndicator = page.getByTestId('page-indicator');
-    await expect(pageIndicator).toHaveText('Page 1 of 4');
+    await expect(pageIndicator).toHaveText('1 / 4');
     expect(await shownWidth()).toBe(310);
 
     // Drag: follows the pointer, and saves on release
@@ -735,7 +730,7 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
 
     // Dragging doesn't take over the page keys
     await page.keyboard.press('ArrowRight');
-    await expect(pageIndicator).toHaveText('Page 2 of 4');
+    await expect(pageIndicator).toHaveText('2 / 4');
     expect(await shownWidth()).toBe(400);
 
     // The width survives hiding the library
@@ -773,7 +768,7 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
     await expect.poll(shownWidth).toBe(await page.evaluate(() => innerWidth / 2));
 
     // Every toolbar button is still fully visible
-    const toolbarButtons = page.locator('.reader-toolbar button');
+    const toolbarButtons = page.locator('.reader-toolbar button:not([popover] button)');
     expect(await toolbarButtons.count()).toBeGreaterThan(8);
     for (const button of await toolbarButtons.all()) {
       await expect(button).toBeInViewport({ ratio: 1 });

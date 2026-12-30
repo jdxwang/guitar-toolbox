@@ -76,7 +76,7 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
 
     // Select song and open fretboard with F shortcut
     await page2.getByRole('button', { name: /Half Step Song/ }).click();
-    await expect(page2.getByTestId('page-indicator')).toHaveText('Page 1 of 4');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('1 / 4');
     await page2.locator('.pdf-stage').click();
     await page2.keyboard.press('f');
     await expect(page2.getByTestId('fretboard-drawer')).toBeVisible();
@@ -117,8 +117,10 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
     await expect(page2.getByTestId('fret-dot-s6-f0')).toHaveText('1');
     await expect(page2.getByTestId('fret-dot-s6-f3')).toHaveText('♭3');
 
-    // 4. Test movable fret window (dims dots outside frets 0..4)
+    // 4. Test movable fret window inside More popover (dims dots outside frets 0..4)
+    await page2.getByTestId('fretboard-more').click();
     await page2.getByTestId('fretboard-window-toggle').check();
+    await page2.keyboard.press('Escape');
     await expect(page2.getByTestId('fret-dot-s6-f0')).toHaveAttribute('data-dimmed', 'false');
     await expect(page2.getByTestId('fret-dot-s6-f7')).toHaveAttribute('data-dimmed', 'true');
 
@@ -145,6 +147,7 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
     expect(pdfStageBox!.height).toBeGreaterThan(300);
 
     // 7. Custom tuning creation persists in settings.json
+    await page2.getByTestId('fretboard-more').click();
     await page2.getByRole('button', { name: '+ Tuning' }).click();
     await page2.getByLabel('Custom tuning name').fill('Open C');
     await page2.getByLabel('Custom tuning notes').fill('C G C G C E');

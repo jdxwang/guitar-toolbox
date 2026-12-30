@@ -89,7 +89,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
 
     // Open song on Computer A
     await pageA2.getByRole('button', { name: /Fade to Practice/ }).click();
-    await expect(pageA2.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
+    await expect(pageA2.getByTestId('page-indicator')).toHaveText('1 / 6');
 
     // Step 3: Practise whole song at 90 BPM, then Solo at 100 BPM
     await pageA2.getByTestId('metronome-bpm-input').click();
@@ -115,7 +115,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
     await expect(pageA2.getByLabel('Sloppy tempo for record 2')).toHaveValue('100');
     await pageA2.getByRole('button', { name: /Save All \(2\)/ }).click();
     await expect(pageA2.getByTestId('practice-save-modal')).not.toBeVisible();
-    await expect(pageA2.getByTestId('history-open')).toContainText('History (2)');
+    await expect(pageA2.getByTestId('history-open')).toHaveAccessibleName('History (2)');
   } finally {
     await appA.close();
   }
@@ -133,7 +133,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
 
     // Confirm pages (12–17 => 6 pages) & fretboard (E minor, half step down => actual E♭ minor)
     await pageB.getByRole('button', { name: /Fade to Practice/ }).click();
-    await expect(pageB.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
+    await expect(pageB.getByTestId('page-indicator')).toHaveText('1 / 6');
     await pageB.getByTestId('fretboard-toggle').click();
     await expect(pageB.getByTestId('fretboard-key-readout')).toContainText('Written: E Natural Minor');
     await pageB.getByTestId('fretboard-view-actual').click();
@@ -141,7 +141,6 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
     await pageB.getByTestId('fretboard-toggle').click();
 
     // Confirm 2 records & Song Progress metrics
-    await pageB.getByTestId('bottom-menu-toggle').click();
     await pageB.getByTestId('history-open').click();
     await expect(pageB.getByTestId('practice-history-list').locator('.history-item')).toHaveCount(2);
     await pageB.getByTestId('progress-tab-songs').click();
@@ -175,8 +174,7 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
   try {
     const pageA3 = await appA3.firstWindow();
     await pageA3.waitForLoadState('domcontentloaded');
-    await pageA3.getByTestId('bottom-menu-toggle').click();
-    await expect(pageA3.getByTestId('history-open')).toContainText('History (2)');
+    await expect(pageA3.getByTestId('history-open')).toHaveAccessibleName('History (2)');
 
     await pageA3.getByTestId('history-open').click();
     await expect(pageA3.getByTestId('practice-history-list').locator('.history-item')).toHaveCount(2);

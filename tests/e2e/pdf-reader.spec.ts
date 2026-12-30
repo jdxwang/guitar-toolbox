@@ -138,41 +138,41 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
     // 1. Song on pages 12-17 shows exactly 6 pages and cannot navigate beyond bounds
     await songList.getByText('Pages 12 to 17').click();
     const indicator = page.getByTestId('page-indicator');
-    await expect(indicator).toHaveText('Page 1 of 6');
+    await expect(indicator).toHaveText('1 / 6');
     await expect(page.getByTestId('pdf-canvas-left')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Previous page' })).toBeDisabled();
 
     // Left/PageUp at page 1 stays at page 1
     await page.keyboard.press('ArrowLeft');
-    await expect(indicator).toHaveText('Page 1 of 6');
+    await expect(indicator).toHaveText('1 / 6');
 
     // Keyboard turn Right and PageDown to page 6, then extra Right stops at 6
     await page.keyboard.press('ArrowRight');
-    await expect(indicator).toHaveText('Page 2 of 6');
+    await expect(indicator).toHaveText('2 / 6');
     await page.keyboard.press('PageDown');
-    await expect(indicator).toHaveText('Page 3 of 6');
+    await expect(indicator).toHaveText('3 / 6');
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
-    await expect(indicator).toHaveText('Page 6 of 6');
+    await expect(indicator).toHaveText('6 / 6');
     await expect(page.getByRole('button', { name: 'Next page' })).toBeDisabled();
     await page.keyboard.press('ArrowRight');
-    await expect(indicator).toHaveText('Page 6 of 6');
+    await expect(indicator).toHaveText('6 / 6');
 
-    // 2. Section jump from bottom bar jumps to Solo (doc page 15 -> song page 4 of 6)
+    // 2. Section jump from toolbar jumps to Solo (doc page 15 -> song page 4 of 6)
     await page.getByLabel('Section').selectOption('sec-solo');
-    await expect(indicator).toHaveText('Page 4 of 6');
+    await expect(indicator).toHaveText('4 / 6');
 
     // 3. Two-page view & Zoom remembered across restart
     await page.getByRole('button', { name: 'Two-Page' }).click();
-    await expect(indicator).toHaveText('Pages 3–4 of 6');
+    await expect(indicator).toHaveText('3–4 / 6');
     await expect(page.getByTestId('pdf-canvas-right')).toBeVisible();
 
     // Two-page turn moves by 2 pages
     await page.keyboard.press('ArrowRight');
-    await expect(indicator).toHaveText('Pages 5–6 of 6');
+    await expect(indicator).toHaveText('5–6 / 6');
     await page.keyboard.press('ArrowLeft');
-    await expect(indicator).toHaveText('Pages 3–4 of 6');
+    await expect(indicator).toHaveText('3–4 / 6');
 
     // Zoom in
     await page.getByRole('button', { name: 'Zoom in' }).click();
@@ -183,17 +183,17 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
 
     // 4. Odd page count + mixed portrait/landscape sizes in all 3 views
     await songList.getByText('Mixed Odd Song').click();
-    await expect(indicator).toHaveText('Page 1 of 5');
+    await expect(indicator).toHaveText('1 / 5');
     await page.getByRole('button', { name: 'Two-Page' }).click();
-    await expect(indicator).toHaveText('Pages 1–2 of 5');
+    await expect(indicator).toHaveText('1–2 / 5');
     await page.keyboard.press('ArrowRight');
-    await expect(indicator).toHaveText('Pages 3–4 of 5');
+    await expect(indicator).toHaveText('3–4 / 5');
     await page.keyboard.press('ArrowRight');
-    await expect(indicator).toHaveText('Page 5 of 5');
+    await expect(indicator).toHaveText('5 / 5');
     await expect(page.getByTestId('pdf-canvas-right')).not.toBeVisible();
 
-    // Switch to Fit Width vertical scrolling view -> exactly 5 page slots
-    await page.getByRole('button', { name: 'Fit Width', exact: true }).click();
+    // Switch to Scroll vertical scrolling view -> exactly 5 page slots
+    await page.getByRole('button', { name: 'Scroll', exact: true }).click();
     await expect(page.getByTestId('pdf-fitwidth-stack').locator('.pdf-fitwidth-page')).toHaveCount(
       5
     );
@@ -204,7 +204,7 @@ test('PDF reader: page bounds, 3 views, mixed sizes, keyboard turns, section jum
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
     await page2.getByTestId('song-list').getByText('Pages 12 to 17').click();
-    await expect(page2.getByTestId('page-indicator')).toHaveText('Pages 3–4 of 6');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('3–4 / 6');
     await expect(page2.getByTestId('zoom-readout')).toHaveText(zoomedText ?? '');
 
     // 5. Error states: Damaged, Password-protected, and Missing PDFs without crashing
@@ -276,8 +276,8 @@ test('Dragging the sidebar in Fit Width view bounds PDF renders and sizes the fi
     await page.reload();
 
     await page.getByTestId('song-list').getByText('Fit Width Song').click();
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
-    await page.getByRole('button', { name: 'Fit Width', exact: true }).click();
+    await expect(page.getByTestId('page-indicator')).toHaveText('1 / 6');
+    await page.getByRole('button', { name: 'Scroll', exact: true }).click();
     await expect(page.getByTestId('pdf-fitwidth-stack').locator('.pdf-fitwidth-page')).toHaveCount(
       6
     );
@@ -314,8 +314,8 @@ test('Dragging the sidebar in Fit Width view bounds PDF renders and sizes the fi
     await page.mouse.move(startX + 180, startY, { steps: 25 });
     await page.mouse.up();
 
-    // Final canvas width must fit the new stage width (containerWidth - 32)
-    const stageWidth = await page.locator('.pdf-stage').evaluate((el) => Math.floor(el.getBoundingClientRect().width));
+    // Final canvas width must fit the new stage clientWidth (excluding vertical scrollbar) minus 32px
+    const stageWidth = await page.locator('.pdf-stage').evaluate((el) => el.clientWidth);
     const expectedCanvasWidth = Math.max(120, stageWidth - 32);
     await expect
       .poll(async () => {

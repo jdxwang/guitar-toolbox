@@ -119,7 +119,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     // 1. Opening Compound Song (no history) loads targetBpm=96 and 6/8
     await page2.getByRole('button', { name: /Compound Song/ }).click();
-    await expect(page2.getByTestId('page-indicator')).toHaveText('Page 1 of 4');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('1 / 4');
     await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('96');
     await expect(page2.getByTestId('metronome-timesig')).toHaveAttribute(
       'aria-label',
@@ -128,7 +128,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     // 2. Opening History Song loads last practised tempo=84 (not target 120) and 3/4
     await page2.getByRole('button', { name: /History Song/ }).click();
-    await expect(page2.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('1 / 6');
     await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('84');
     await expect(page2.getByTestId('metronome-timesig')).toHaveAttribute(
       'aria-label',
@@ -156,7 +156,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     // Turn PDF pages while metronome runs
     await page2.keyboard.press('ArrowRight');
-    await expect(page2.getByTestId('page-indicator')).toHaveText('Page 2 of 6');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('2 / 6');
     await expect(page2.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
 
     // Stop metronome with Space
@@ -591,14 +591,15 @@ test('Bottom bar fits at the minimum window size with 1, 4, 6, 12, 16 and 24 bea
     expect(fretboardBox!.x).toBeGreaterThan(metronomeBox!.x + metronomeBox!.width);
     expect(timerBox!.x).toBeGreaterThan(metronomeBox!.x + metronomeBox!.width);
 
-    // Gear menu pops up with History, Switch Library, and Theme toggle
+    // History button sits on the bottom-right; gear menu holds Switch Library, Theme toggle, and Start timer with metronome
+    await expect(page.getByTestId('history-open')).toBeVisible();
     const menuPopover = page.getByTestId('bottom-menu');
     await expect(menuPopover).not.toBeVisible();
     await page.getByTestId('bottom-menu-toggle').click();
     await expect(menuPopover).toBeVisible();
-    await expect(menuPopover.getByTestId('history-open')).toBeVisible();
     await expect(menuPopover.getByRole('button', { name: 'Switch Library' })).toBeVisible();
     await expect(menuPopover.getByRole('button', { name: 'Dark Theme' })).toBeVisible();
+    await expect(menuPopover.getByTestId('auto-timer-toggle')).toBeVisible();
     await menuPopover.getByRole('button', { name: 'Dark Theme' }).click();
     await expect(menuPopover).not.toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');

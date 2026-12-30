@@ -113,7 +113,6 @@ test('Phase 2: shared segmented controls, toggle styles, dialog widths, readable
 
     // 4. Open History: verify modal-lg width (~960px at 1280x800), tablist SegmentedControl,
     // "This week", readable durations ("5m 30s") and "Today" date formatting
-    await page.getByTestId('bottom-menu-toggle').click();
     await page.getByTestId('history-open').click();
     const historyDialog = page.getByTestId('practice-history-modal');
     await expect(historyDialog).toBeVisible();

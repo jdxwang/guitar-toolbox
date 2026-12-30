@@ -129,7 +129,7 @@ test('Practice session queues locally after another computer takes over the lock
     await pageA.getByRole('button', { name: 'Reopen Library' }).click();
     await expect(pageA.getByTestId('read-only-banner')).not.toBeVisible();
     await expect(pageA.getByTestId('pending-practice-banner')).not.toBeVisible();
-    await expect(pageA.getByTestId('history-open')).toContainText('History (1)');
+    await expect(pageA.getByTestId('history-open')).toHaveAccessibleName('History (1)');
   } finally {
     await appA.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
@@ -205,7 +205,7 @@ test('Switching library while practice timer is running prompts to save or disca
     await page.getByRole('button', { name: 'Create Library', exact: true }).click();
     await expect(page.getByTestId('empty-selection')).toBeVisible();
     await expect(page.getByTestId('timer-toggle')).toHaveText('Timer');
-    await expect(page.getByTestId('history-open')).toContainText('History (0)');
+    await expect(page.getByTestId('history-open')).toHaveAccessibleName('History (0)');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });

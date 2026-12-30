@@ -434,7 +434,7 @@ test('PDF security: PDF with script/link/embedded file triggers none; damaged PD
     // 1. Open Malicious Feature Song: renders page 1, triggers no JS, no links, no popups, no embedded files
     await page.getByTestId('song-list').getByText('Malicious Feature Song').click();
     await expect(page.getByTestId('pdf-reader')).toBeVisible();
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 1 of 1');
+    await expect(page.getByTestId('page-indicator')).toHaveText('1 / 1');
     const canvas = page.getByTestId('pdf-canvas-left');
     await expect(canvas).toBeVisible();
     // Click across the center of the page where the /URI link annotation covers [10 10 290 390]
@@ -508,7 +508,7 @@ test('PDF security: PDF with script/link/embedded file triggers none; damaged PD
 
     // App is still healthy: switching to Healthy Song works
     await page.getByTestId('song-list').getByText('Healthy Song').click();
-    await expect(page.getByTestId('page-indicator')).toHaveText('Page 1 of 1');
+    await expect(page.getByTestId('page-indicator')).toHaveText('1 / 1');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });

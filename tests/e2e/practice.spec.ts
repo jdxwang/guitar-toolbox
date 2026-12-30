@@ -77,7 +77,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
 
     // Select Tracker Song (loads 90 BPM)
     await page2.getByRole('button', { name: /Tracker Song/ }).click();
-    await expect(page2.getByTestId('page-indicator')).toHaveText('Page 1 of 6');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('1 / 6');
     await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('90');
 
     // 1. Scripted session: start metronome @ 90 BPM, start timer (T), run ~2s, switch to Solo @ 100 BPM for ~2s, test sleep pause
@@ -129,7 +129,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     await renameWhenReleased(detachedDir, libraryDir);
     await page2.getByRole('button', { name: 'Retry Now' }).click();
     await expect(page2.getByTestId('pending-practice-banner')).not.toBeVisible();
-    await expect(page2.getByTestId('history-open')).toContainText('History (2)');
+    await expect(page2.getByTestId('history-open')).toHaveAccessibleName('History (2)');
 
     // Verify JSONL file on disk has exactly 2 records sharing the same groupId
     const sessionsRoot = path.join(libraryDir, 'sessions');
@@ -152,7 +152,6 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     expect(lines[1].tempoSegments[0].seconds).toBeLessThanOrEqual(3);
 
     // 3. History modal: manual entry, edit, and delete
-    await page2.getByTestId('bottom-menu-toggle').click();
     await page2.getByTestId('history-open').click();
     await expect(page2.getByTestId('practice-history-modal')).toBeVisible();
     await page2.getByRole('button', { name: '+ Manual Entry' }).click();
@@ -180,7 +179,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     await page3.getByRole('button', { name: 'Recover Session' }).click();
     await expect(page3.getByTestId('practice-save-modal')).toBeVisible();
     await page3.getByRole('button', { name: /Save Record/ }).click();
-    await expect(page3.getByTestId('history-open')).toContainText('History (4)');
+    await expect(page3.getByTestId('history-open')).toHaveAccessibleName('History (4)');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
