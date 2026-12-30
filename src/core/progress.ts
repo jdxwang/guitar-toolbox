@@ -22,9 +22,12 @@ export interface PeriodTotals {
   monthStartDate: string;
 }
 
+export const REMOVED_SECTIONS_ID = '__removed_sections__';
+
 export interface SectionProgressSummary {
   sectionId: string;
   name: string;
+  isRemoved?: boolean;
   targetBpm: number | null;
   totalSeconds: number;
   lastPractisedDate: string | null;
@@ -38,10 +41,21 @@ export interface TempoChartPoint {
   startedAt: string;
   sectionId: string | null;
   sectionName: string | null;
+  isRemovedSection: boolean;
   perfect: number | null;
   clean: number | null;
   sloppy: number | null;
   highestMetronomeBpm: number | null;
+}
+
+export interface TempoChartTick {
+  x: number;
+  localDate: string;
+}
+
+export interface TempoChartLayout {
+  xPositions: number[];
+  xTicks: TempoChartTick[];
 }
 
 export interface SongProgressSummary {
@@ -245,12 +259,41 @@ export function computeSongProgress(
     };
   });
 
+  // Collect practice records belonging to sections that were later removed from the song
+  const removedSectionRecords: PracticeRecord[] = [];
+  for (const [secId, recs] of bySection.entries()) {
+    if (!sectionNameById.has(secId)) {
+      removedSectionRecords.push(...recs);
+    }
+  }
+  if (removedSectionRecords.length > 0) {
+    const removedTotalSeconds = removedSectionRecords.reduce((sum, r) => sum + r.activeSeconds, 0);
+    let removedLastDate: string | null = null;
+    for (const r of removedSectionRecords) {
+      if (removedLastDate === null || r.localDate > removedLastDate) {
+        removedLastDate = r.localDate;
+      }
+    }
+    const removedBest = computeBestTempos(removedSectionRecords);
+    sections.push({
+      sectionId: REMOVED_SECTIONS_ID,
+      name: 'Removed sections',
+      isRemoved: true,
+      targetBpm: null,
+      totalSeconds: removedTotalSeconds,
+      lastPractisedDate: removedLastDate,
+      bestTempos: removedBest,
+      progress: computeProgressToTarget(removedBest, song.targetBpm ?? null),
+    });
+  }
+
   // Chronological tempo-over-time chart points
   const tempoChartPoints: TempoChartPoint[] = songRecords
     .slice()
     .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
     .map((rec) => {
       const secId = rec.activity.type === 'song' ? rec.activity.sectionId : null;
+      const isRemovedSection = secId !== null && !sectionNameById.has(secId);
       const highestMetronomeBpm =
         rec.tempoSegments.length > 0
           ? Math.max(...rec.tempoSegments.map((s) => s.bpm))
@@ -260,7 +303,8 @@ export function computeSongProgress(
         localDate: rec.localDate,
         startedAt: rec.startedAt,
         sectionId: secId,
-        sectionName: secId ? (sectionNameById.get(secId) ?? null) : null,
+        sectionName: secId ? (sectionNameById.get(secId) ?? 'Removed sections') : null,
+        isRemovedSection,
         perfect: rec.bestTempos.perfect,
         clean: rec.bestTempos.clean,
         sloppy: rec.bestTempos.sloppy,
@@ -326,4 +370,81 @@ export function filterPracticeHistory(
     if (toDate && rec.localDate > toDate) return false;
     return true;
   });
+}
+
+/**
+ * Filters tempo chart points to either whole song (''), removed sections
+ * (REMOVED_SECTIONS_ID), or a specific section ID.
+ */
+export function filterTempoChartPoints(
+  points: readonly TempoChartPoint[],
+  scope: string
+): TempoChartPoint[] {
+  if (scope === '') {
+    return points.filter((p) => p.sectionId === null);
+  }
+  if (scope === REMOVED_SECTIONS_ID) {
+    return points.filter((p) => p.isRemovedSection);
+  }
+  return points.filter((p) => p.sectionId === scope);
+}
+
+/**
+ * Computes time-scaled X coordinates (0..plotWidth) and axis date ticks for tempo chart points.
+ * Points must already be sorted chronologically by startedAt.
+ */
+export function computeTempoChartLayout(
+  points: readonly TempoChartPoint[],
+  plotWidth: number
+): TempoChartLayout {
+  if (points.length === 0) {
+    return { xPositions: [], xTicks: [] };
+  }
+  if (points.length === 1) {
+    const mid = plotWidth / 2;
+    return {
+      xPositions: [mid],
+      xTicks: [{ x: mid, localDate: points[0]!.localDate }],
+    };
+  }
+
+  const timestamps = points.map((p) => Date.parse(p.startedAt));
+  const firstMs = timestamps[0]!;
+  const lastMs = timestamps[timestamps.length - 1]!;
+  const spanMs = lastMs - firstMs;
+
+  const xPositions = timestamps.map((ms, idx) => {
+    if (!Number.isFinite(spanMs) || spanMs <= 0) {
+      return (idx / (points.length - 1)) * plotWidth;
+    }
+    return ((ms - firstMs) / spanMs) * plotWidth;
+  });
+
+  const firstDate = points[0]!.localDate;
+  const lastDate = points[points.length - 1]!.localDate;
+
+  if (firstDate === lastDate) {
+    return {
+      xPositions,
+      xTicks: [{ x: plotWidth / 2, localDate: firstDate }],
+    };
+  }
+
+  const xTicks: TempoChartTick[] = [{ x: 0, localDate: firstDate }];
+  const dayMs = 24 * 60 * 60 * 1000;
+  const spanDays = Number.isFinite(spanMs) ? spanMs / dayMs : 0;
+
+  if (spanDays >= 3) {
+    const fractions = spanDays >= 6 ? [1 / 3, 2 / 3] : [0.5];
+    for (const frac of fractions) {
+      const tickDate = formatLocalDate(new Date(firstMs + frac * spanMs));
+      const prevDate = xTicks[xTicks.length - 1]!.localDate;
+      if (tickDate !== prevDate && tickDate !== lastDate) {
+        xTicks.push({ x: frac * plotWidth, localDate: tickDate });
+      }
+    }
+  }
+
+  xTicks.push({ x: plotWidth, localDate: lastDate });
+  return { xPositions, xTicks };
 }

@@ -19,6 +19,8 @@ interface SongEditorModalProps {
   customTunings: CustomTuning[];
   initialDocumentId?: string;
   initialSong?: SongRecord;
+  /** Section IDs on initialSong that have practice history */
+  sectionIdsWithHistory?: ReadonlySet<string>;
   /** News from outside the form, such as a finished import */
   notice?: string | null;
   onClose: () => void;
@@ -97,6 +99,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   customTunings,
   initialDocumentId,
   initialSong,
+  sectionIdsWithHistory,
   notice,
   onClose,
   onSaveCreate,
@@ -146,6 +149,8 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const keepEditingBtnRef = useRef<HTMLButtonElement>(null);
+  const [confirmRemoveSection, setConfirmRemoveSection] = useState<EditableSection | null>(null);
+  const cancelRemoveSectionBtnRef = useRef<HTMLButtonElement>(null);
 
   const [initialSnapshot, setInitialSnapshot] = useState<SongFormSnapshot>(() => ({
     documentId: defaultDocId,
@@ -252,6 +257,13 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   };
 
   const handleRemoveSection = (id: string) => {
+    if (sectionIdsWithHistory?.has(id)) {
+      const target = sections.find((s) => s.id === id) ?? null;
+      if (target) {
+        setConfirmRemoveSection(target);
+        return;
+      }
+    }
     setSections((prev) => prev.filter((s) => s.id !== id));
   };
 
@@ -741,6 +753,47 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
             />
           </div>
       </Modal>
+
+      {confirmRemoveSection && (
+        <Modal
+          title="Remove Section?"
+          ariaLabel="Remove section with practice history"
+          size="sm"
+          dismissable={true}
+          onRequestClose={() => setConfirmRemoveSection(null)}
+          initialFocusRef={cancelRemoveSectionBtnRef}
+          testId="remove-section-confirm-modal"
+          footer={
+            <>
+              <button
+                ref={cancelRemoveSectionBtnRef}
+                type="button"
+                className="btn"
+                onClick={() => setConfirmRemoveSection(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  const idToRemove = confirmRemoveSection.id;
+                  setConfirmRemoveSection(null);
+                  setSections((prev) => prev.filter((s) => s.id !== idToRemove));
+                }}
+              >
+                Remove Section
+              </button>
+            </>
+          }
+        >
+          <p className="modal-copy">
+            <strong>{confirmRemoveSection.name.trim() || 'This section'}</strong> has practice
+            history. Removing it keeps the practice time, which will appear under{' '}
+            <strong>Removed sections</strong> in Progress &amp; History.
+          </p>
+        </Modal>
+      )}
 
       {confirmDiscard && (
         <Modal
