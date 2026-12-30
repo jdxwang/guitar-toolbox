@@ -4,6 +4,19 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+
+- **More room for the PDF:** the reader toolbar, Song Info bar and fretboard controls are now compact so the sheet music keeps plenty of height even with both panels open at 1024×680. Secondary details (PDF file range, section jump buttons and full notes in Song Info; fret count, fret window and custom tunings on the fretboard) live in `More` popovers, and Archive/Delete stay in each song's `⋯` menu.
+- **Clearer view and zoom controls:** the continuous scrolling view is now called **Scroll** (previously "Fit Width"), and **Fit Page** / **Fit Width** zoom options live in a zoom menu on the toolbar.
+- **Bottom bar & gear menu:** **History** moved from the gear menu to an icon button with the record count beside the timer, **Fretboard** uses a compact icon button so the right side stays on one row at 1024px, and **Auto** moved into the gear menu as **Start timer with metronome**.
+
+### Fixed
+
+- Opening a song in Scroll view, switching to it from another view, zooming, resizing the sidebar, or retrying after a PDF read error now keeps your current page instead of jumping to page 1.
+- Scrolling through tall pages or down to a short last page in Scroll view now keeps the page number in sync so arrow keys turn from the right page.
+- Zooming past the window width in Scroll view no longer cuts off the left side of the page, and Fit Width no longer adds a horizontal scrollbar.
+- Zooming in or out in Scroll view now steps from the page's actual scale instead of the previous view's scale.
+
 ## [0.3.3] - 2026-12-30
 
 ### Changed
