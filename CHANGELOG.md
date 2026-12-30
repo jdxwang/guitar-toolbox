@@ -4,8 +4,11 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
 ### Added
 
+- **Load preset:** a preset's `⋯` menu can load its saved settings again after you've changed the tempo or other settings.
 - **Remembered preferences:** the selected song (per library), library sort order, fretboard display options (fret count, pitch view, labels and fret window), and last metronome setup are now saved locally across restarts. On restart, the song's tempo and time signature take precedence when set, and the saved metronome setup fills in the rest.
 - **Update metronome presets:** the selected preset is remembered while the app is open, and its `⋯` menu now includes **Update with current settings** (with a confirmation naming the preset, disabled when read-only).
 
@@ -142,7 +145,8 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.4...HEAD
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.1...v0.3.2
