@@ -202,15 +202,42 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
     await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
 
+    // Non-navigation shortcuts (like Space) still work while the volume slider has focus
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
+
     const beatsSelect = metronomePanel.getByLabel('Beats per bar');
     await beatsSelect.focus();
     await expect(beatsSelect).toBeFocused();
+    // Type-ahead letters do not trigger global shortcuts (safe on both Windows and macOS)
+    await page.keyboard.press('l');
+    await expect(page.locator('.sidebar')).toBeVisible();
+    // Arrow keys are not prevented by global handlers (synthetic check avoids macOS native popup menu)
+    const selectArrowResults = await beatsSelect.evaluate((el) => {
+      const down = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+      const right = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+      el.dispatchEvent(down);
+      el.dispatchEvent(right);
+      return { downPrevented: down.defaultPrevented, rightPrevented: right.defaultPrevented };
+    });
+    expect(selectArrowResults).toEqual({ downPrevented: false, rightPrevented: false });
+    if (process.platform !== 'darwin') {
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowRight');
+    }
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+
+    // Saved presets dropdown is excluded so Up/Down nudge BPM instead of loading another preset
+    const presetSelect = metronomePanel.getByTestId('metronome-preset-select');
+    await presetSelect.focus();
+    await expect(presetSelect).toBeFocused();
+    await page.keyboard.press('ArrowUp');
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('102');
     await page.keyboard.press('ArrowDown');
     await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
-    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
-    await page.keyboard.press('ArrowRight');
-    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
-    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
 
     await page.keyboard.press('Escape');
     await expect(metronomePanel).not.toBeVisible();

@@ -23,7 +23,7 @@ import {
   type SongViewState,
 } from '../../core/pdfReader';
 import type { CustomTuning, DocumentRecord, SongRecord } from '../../core/schemas';
-import { isMetronomePanelControlTarget, isTextEntryTarget } from '../lib/keyboard';
+import { isMetronomePanelControlKey, isTextEntryTarget } from '../lib/keyboard';
 import { openLibraryPdf, type PdfErrorKind } from '../lib/pdfLoader';
 import { SegmentedControl } from './SegmentedControl';
 
@@ -795,7 +795,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (
         shortcutsDisabled ||
         isTextEntryTarget(e.target) ||
-        isMetronomePanelControlTarget(e.target)
+        isMetronomePanelControlKey(e)
       ) {
         return;
       }

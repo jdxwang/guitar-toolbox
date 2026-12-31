@@ -31,17 +31,38 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
   return false;
 }
 
+const RANGE_SLIDER_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+]);
+
 /**
- * Returns true when the event target is a dropdown or range slider inside
- * the metronome settings panel so those controls keep arrow, Space, and
- * type-ahead keys instead of triggering global shortcuts.
+ * Returns true when the event should stay with a dropdown or range slider
+ * inside the metronome settings panel instead of triggering global shortcuts.
+ *
+ * - Non-preset `<select>` controls keep all keys (arrows, Space, type-ahead).
+ *   The saved-presets dropdown is excluded because its `onChange` loads a
+ *   preset immediately, so arrow keys while it stays focused would overwrite
+ *   the current settings.
+ * - Range sliders keep only slider navigation keys (arrows, PageUp/PageDown,
+ *   Home/End), so Space and letter shortcuts still work after adjusting volume.
  */
-export function isMetronomePanelControlTarget(target: EventTarget | null): boolean {
+export function isMetronomePanelControlKey(event: KeyboardEvent): boolean {
+  const { target } = event;
   if (!(target instanceof HTMLElement)) return false;
   if (!target.closest('.metronome-popover')) return false;
-  if (target.tagName === 'SELECT') return true;
+  if (target.tagName === 'SELECT') {
+    return !target.classList.contains('mp-preset-select');
+  }
   if (target.tagName === 'INPUT') {
-    return (target as HTMLInputElement).type.toLowerCase() === 'range';
+    const inputType = (target as HTMLInputElement).type.toLowerCase();
+    return inputType === 'range' && RANGE_SLIDER_KEYS.has(event.key);
   }
   return false;
 }
