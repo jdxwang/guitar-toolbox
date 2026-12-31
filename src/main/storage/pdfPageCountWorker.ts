@@ -1,4 +1,6 @@
 import fsPromises from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { PDFDocument } from 'pdf-lib';
 
 interface ParentPortLike {
@@ -16,6 +18,53 @@ function sendMessage(message: WorkerOutboundMessage): void {
     parentPort.postMessage(message);
   } else if (typeof process.send === 'function') {
     process.send(message);
+  }
+}
+
+function checkMemoryLimit(maxRssMb: number): boolean {
+  if (Number.isFinite(maxRssMb) && process.memoryUsage().rss > maxRssMb * 1024 * 1024) {
+    sendMessage({
+      type: 'result',
+      ok: false,
+      error: `Could not read PDF file: exceeded the ${maxRssMb} MB memory limit while parsing.`,
+    });
+    process.exit(0);
+    return true;
+  }
+  return false;
+}
+
+function isPasswordError(err: unknown): boolean {
+  if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'PasswordException') {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /password/i.test(msg);
+}
+
+async function countPagesWithPdfJs(bytes: Buffer, maxRssMb: number): Promise<number | null> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+    const nodeRequire =
+      typeof require === 'function'
+        ? require
+        : createRequire(pathToFileURL(process.argv[1] ?? process.cwd()).href);
+    const workerPath = nodeRequire.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = pathToFileURL(workerPath).href;
+  }
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    useWorkerFetch: false,
+    verbosity: pdfjs.VerbosityLevel.ERRORS,
+  });
+  try {
+    const pdfDoc = await loadingTask.promise;
+    if (checkMemoryLimit(maxRssMb)) {
+      return null;
+    }
+    return pdfDoc.numPages;
+  } finally {
+    await loadingTask.destroy().catch(() => {});
   }
 }
 
@@ -67,27 +116,66 @@ async function main(): Promise<void> {
     // Signal the main process that disk/network I/O is finished so the parse timer starts now
     sendMessage({ type: 'read_complete' });
 
-    const doc = await PDFDocument.load(bytes, {
-      ignoreEncryption: true,
-      updateMetadata: false,
-    });
-    if (Number.isFinite(maxRssMb) && process.memoryUsage().rss > maxRssMb * 1024 * 1024) {
-      sendMessage({
-        type: 'result',
-        ok: false,
-        error: `Could not read PDF file: exceeded the ${maxRssMb} MB memory limit while parsing.`,
+    let needsPdfJs = false;
+    let pdfLibError: unknown = null;
+    try {
+      const doc = await PDFDocument.load(bytes, {
+        ignoreEncryption: true,
+        updateMetadata: false,
       });
-      process.exit(0);
-      return;
+      if (checkMemoryLimit(maxRssMb)) {
+        return;
+      }
+      if (doc.isEncrypted) {
+        needsPdfJs = true;
+      } else {
+        const count = doc.getPageCount();
+        if (count < 1) {
+          sendMessage({ type: 'result', ok: false, error: 'The selected PDF has no pages.' });
+          process.exit(0);
+          return;
+        }
+        sendMessage({ type: 'result', ok: true, pageCount: count });
+        process.exit(0);
+        return;
+      }
+    } catch (err) {
+      pdfLibError = err;
+      needsPdfJs = true;
     }
-    const count = doc.getPageCount();
-    if (count < 1) {
-      sendMessage({ type: 'result', ok: false, error: 'The selected PDF has no pages.' });
-      process.exit(0);
-      return;
+
+    if (needsPdfJs) {
+      try {
+        const count = await countPagesWithPdfJs(bytes, maxRssMb);
+        if (count === null) {
+          return;
+        }
+        if (count < 1) {
+          sendMessage({ type: 'result', ok: false, error: 'The selected PDF has no pages.' });
+          process.exit(0);
+          return;
+        }
+        sendMessage({ type: 'result', ok: true, pageCount: count });
+        process.exit(0);
+        return;
+      } catch (pdfJsErr) {
+        if (isPasswordError(pdfJsErr)) {
+          sendMessage({
+            type: 'result',
+            ok: false,
+            error:
+              'This PDF is password-protected and cannot be imported. Remove the password from the PDF and try again.',
+          });
+          process.exit(0);
+          return;
+        }
+        const finalErr = pdfLibError ?? pdfJsErr;
+        const detail = finalErr instanceof Error ? finalErr.message : String(finalErr);
+        sendMessage({ type: 'result', ok: false, error: `Could not read PDF file: ${detail}` });
+        process.exit(0);
+        return;
+      }
     }
-    sendMessage({ type: 'result', ok: true, pageCount: count });
-    process.exit(0);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     sendMessage({ type: 'result', ok: false, error: `Could not read PDF file: ${detail}` });
