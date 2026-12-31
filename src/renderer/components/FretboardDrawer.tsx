@@ -21,11 +21,94 @@ import type {
 } from '../../core/schemas';
 import { SegmentedControl } from './SegmentedControl';
 
+export interface FretboardTouchedFields {
+  key: boolean;
+  tuning: boolean;
+  capo: boolean;
+}
+
 export interface FretboardExploreState {
   writtenTonic: string;
   scaleId: string;
   tuningId: string;
   capo: number;
+  touched: FretboardTouchedFields;
+}
+
+export interface FretboardSongPatch {
+  key: { tonic: string; scaleId: string } | null;
+  tuningId: string | null;
+  capo: number;
+  hasChanges: boolean;
+}
+
+/**
+ * Computes the fields to write when saving fretboard exploration back to a song (D32).
+ * Only fields explicitly chosen/changed on the fretboard overwrite the song;
+ * an unset key or tuning remains unset unless the user explicitly selected one.
+ */
+export function computeFretboardSongPatch(
+  song: SongRecord,
+  explore: FretboardExploreState
+): FretboardSongPatch {
+  const currentKey = song.key ?? null;
+  const currentTuningId = song.tuningId ?? null;
+  const currentCapo = song.capo ?? 0;
+
+  const nextKey = explore.touched.key
+    ? { tonic: explore.writtenTonic, scaleId: explore.scaleId }
+    : currentKey;
+  const nextTuningId = explore.touched.tuning ? explore.tuningId : currentTuningId;
+  const nextCapo = explore.touched.capo ? explore.capo : currentCapo;
+
+  const keyChanged =
+    (nextKey === null) !== (currentKey === null) ||
+    (nextKey !== null &&
+      currentKey !== null &&
+      (nextKey.tonic !== currentKey.tonic || nextKey.scaleId !== currentKey.scaleId));
+  const tuningChanged = nextTuningId !== currentTuningId;
+  const capoChanged = nextCapo !== currentCapo;
+
+  return {
+    key: nextKey,
+    tuningId: nextTuningId,
+    capo: nextCapo,
+    hasChanges: keyChanged || tuningChanged || capoChanged,
+  };
+}
+
+/**
+ * Reconciles fretboard state after a Save to song completes.
+ * Clears touched flags whose current values still match what was saved,
+ * preserves any fields edited while the save was in flight, and refreshes
+ * untouched fields from the saved song (e.g. after switching away and back mid-save).
+ */
+export function reconcileFretboardAfterSave(
+  prev: FretboardExploreState,
+  updatedSong: SongRecord,
+  savedPatch: FretboardSongPatch
+): FretboardExploreState {
+  const keyStillTouched =
+    prev.touched.key &&
+    (savedPatch.key === null ||
+      prev.writtenTonic !== savedPatch.key.tonic ||
+      prev.scaleId !== savedPatch.key.scaleId);
+  const tuningStillTouched =
+    prev.touched.tuning &&
+    (savedPatch.tuningId === null || prev.tuningId !== savedPatch.tuningId);
+  const capoStillTouched = prev.touched.capo && prev.capo !== savedPatch.capo;
+
+  return {
+    writtenTonic: keyStillTouched ? prev.writtenTonic : (updatedSong.key?.tonic ?? 'E'),
+    scaleId: keyStillTouched ? prev.scaleId : (updatedSong.key?.scaleId ?? 'natural-minor'),
+    tuningId: tuningStillTouched ? prev.tuningId : (updatedSong.tuningId ?? 'standard'),
+    capo: capoStillTouched ? prev.capo : (updatedSong.capo ?? 0),
+    touched: {
+      key: keyStillTouched,
+      tuning: tuningStillTouched,
+      capo: capoStillTouched,
+    },
+  };
 }
 
 interface FretboardDrawerProps {
@@ -71,7 +154,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
   const [customFormOpen, setCustomFormOpen] = useState(false);
   const [customName, setCustomName] = useState('');
   const [customNotesText, setCustomNotesText] = useState('E A D G B E');
-  const [customShift, setCustomShift] = useState(0);
+  const [customShiftText, setCustomShiftText] = useState('0');
   const [customError, setCustomError] = useState<string | null>(null);
   const [drawerError, setDrawerError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -101,17 +184,31 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
 
   const songDiffersFromExplore = useMemo(() => {
     if (!selectedSong) return false;
-    const songTonic = selectedSong.key?.tonic ?? 'E';
-    const songScale = selectedSong.key?.scaleId ?? 'natural-minor';
-    const songTuning = selectedSong.tuningId ?? 'standard';
-    const songCapo = selectedSong.capo ?? 0;
-    return (
-      songTonic !== explore.writtenTonic ||
-      songScale !== explore.scaleId ||
-      songTuning !== explore.tuningId ||
-      songCapo !== explore.capo
-    );
+    return computeFretboardSongPatch(selectedSong, explore).hasChanges;
   }, [selectedSong, explore]);
+
+  const showUnsetKeyOption = Boolean(selectedSong && !selectedSong.key && !explore.touched.key);
+  const songTuningMissing = Boolean(
+    selectedSong?.tuningId && !allTunings.some((t) => t.id === selectedSong.tuningId)
+  );
+  const showUnsetTuningOption = Boolean(
+    selectedSong && (!selectedSong.tuningId || songTuningMissing) && !explore.touched.tuning
+  );
+
+  const normalizeCustomShiftInput = () => {
+    const trimmed = customShiftText.trim();
+    if (!trimmed) {
+      setCustomShiftText('0');
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(parsed) && /^-?\d+$/.test(trimmed)) {
+      const clamped = Math.max(-12, Math.min(12, parsed));
+      setCustomShiftText(String(clamped));
+    } else {
+      setCustomShiftText('0');
+    }
+  };
 
   const handleSaveCustomSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,15 +230,31 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
       }
     }
 
+    const trimmedShift = customShiftText.trim();
+    let parsedShift = 0;
+    if (trimmedShift !== '') {
+      if (!/^-?\d+$/.test(trimmedShift)) {
+        setCustomError('Written shift must be a whole number between -12 and 12.');
+        return;
+      }
+      const n = Number.parseInt(trimmedShift, 10);
+      if (n < -12 || n > 12) {
+        setCustomError('Written shift must be between -12 and 12 semitones.');
+        return;
+      }
+      parsedShift = n;
+    }
+
     setSaving(true);
     try {
       await onSaveCustomTuning({
         name: trimmedName,
         notes: parts,
-        writtenShift: customShift,
+        writtenShift: parsedShift,
       });
       setCustomFormOpen(false);
       setCustomName('');
+      setCustomShiftText('0');
       setCustomError(null);
     } catch (err) {
       setCustomError(err instanceof Error ? err.message : 'Could not save custom tuning.');
@@ -190,9 +303,17 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
             <select
               className="select"
               aria-label="Fretboard key"
-              value={explore.writtenTonic}
-              onChange={(e) => onChangeExplore({ ...explore, writtenTonic: e.target.value })}
+              value={showUnsetKeyOption ? '' : explore.writtenTonic}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                onChangeExplore({
+                  ...explore,
+                  writtenTonic: e.target.value,
+                  touched: { ...explore.touched, key: true },
+                });
+              }}
             >
+              {showUnsetKeyOption && <option value="">{explore.writtenTonic} (unset)</option>}
               {TONICS.map((t) => (
                 <option key={t} value={t}>
                   {t}
@@ -207,9 +328,17 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               className="select fretboard-scale-select"
               aria-label="Fretboard scale"
               title={activeScaleName}
-              value={explore.scaleId}
-              onChange={(e) => onChangeExplore({ ...explore, scaleId: e.target.value })}
+              value={showUnsetKeyOption ? '' : explore.scaleId}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                onChangeExplore({
+                  ...explore,
+                  scaleId: e.target.value,
+                  touched: { ...explore.touched, key: true },
+                });
+              }}
             >
+              {showUnsetKeyOption && <option value="">{activeScaleName} (unset)</option>}
               {SCALE_DEFINITIONS.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -224,9 +353,21 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               className="select fretboard-tuning-select"
               aria-label="Fretboard tuning"
               title={activeTuningFullLabel}
-              value={activeTuning.id}
-              onChange={(e) => onChangeExplore({ ...explore, tuningId: e.target.value })}
+              value={showUnsetTuningOption ? '' : activeTuning.id}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                onChangeExplore({
+                  ...explore,
+                  tuningId: e.target.value,
+                  touched: { ...explore.touched, tuning: true },
+                });
+              }}
             >
+              {showUnsetTuningOption && (
+                <option value="">
+                  {activeTuning.name} ({songTuningMissing ? 'missing' : 'unset'})
+                </option>
+              )}
               {allTunings.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name} ({t.notes.join(' ')})
@@ -241,7 +382,13 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
               className="select"
               aria-label="Fretboard capo"
               value={explore.capo}
-              onChange={(e) => onChangeExplore({ ...explore, capo: Number(e.target.value) })}
+              onChange={(e) =>
+                onChangeExplore({
+                  ...explore,
+                  capo: Number(e.target.value),
+                  touched: { ...explore.touched, capo: true },
+                })
+              }
             >
               {Array.from({ length: 13 }, (_, i) => (
                 <option key={i} value={i}>
@@ -392,13 +539,13 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
                         <label className="fretboard-inline-control">
                           <span>Written shift</span>
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             className="input input-tuning-strings"
                             aria-label="Custom tuning written shift"
-                            min={-12}
-                            max={12}
-                            value={customShift}
-                            onChange={(e) => setCustomShift(Number(e.target.value) || 0)}
+                            value={customShiftText}
+                            onChange={(e) => setCustomShiftText(e.target.value)}
+                            onBlur={normalizeCustomShiftInput}
                           />
                         </label>
                         <button type="submit" className="btn btn-sm btn-primary" disabled={saving}>

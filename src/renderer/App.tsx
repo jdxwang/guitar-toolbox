@@ -13,7 +13,7 @@ import type {
   UpdateSongInput,
 } from '../core/ipc';
 import { SIDEBAR_DEFAULT_WIDTH } from '../core/constants';
-import type { TuningDefinition } from '../core/musicTheory';
+import { getAllTunings, type TuningDefinition } from '../core/musicTheory';
 import { docPageToSongPage } from '../core/pdfReader';
 import {
   extractDraftsFromRecovery,
@@ -40,7 +40,9 @@ import {
 } from '../core/schemas';
 import { filterAndSortSongs, type SongSortBy } from '../core/songFilter';
 import {
+  computeFretboardSongPatch,
   FretboardDrawer,
+  reconcileFretboardAfterSave,
   type FretboardExploreState,
 } from './components/FretboardDrawer';
 import { ActionMenu, openActionMenuOnRightClick } from './components/ActionMenu';
@@ -183,6 +185,7 @@ export const App: React.FC = () => {
     scaleId: 'natural-minor',
     tuningId: 'standard',
     capo: 0,
+    touched: { key: false, tuning: false, capo: false },
   });
 
   const applySongToMetronomeRef = useRef<
@@ -721,7 +724,11 @@ export const App: React.FC = () => {
       prev ? { ...prev, settings: { ...prev.settings, customTunings: updatedTunings } } : prev
     );
     if (newest) {
-      setFretboardExplore((prev) => ({ ...prev, tuningId: newest.id }));
+      setFretboardExplore((prev) => ({
+        ...prev,
+        tuningId: newest.id,
+        touched: { ...prev.touched, tuning: true },
+      }));
     }
   }, []);
 
@@ -730,6 +737,7 @@ export const App: React.FC = () => {
     setLibrary((prev) =>
       prev ? { ...prev, settings: { ...prev.settings, customTunings: updatedTunings } } : prev
     );
+    return updatedTunings;
   }, []);
 
   const handleRequestDeleteCustomTuning = useCallback(
@@ -746,9 +754,18 @@ export const App: React.FC = () => {
     const { tuning } = deleteTuningPrompt;
     setActionError(null);
     try {
-      await handleDeleteCustomTuning(tuning.id);
+      const updatedTunings = await handleDeleteCustomTuning(tuning.id);
+      const currentSong =
+        libraryRef.current?.songs.find((s) => s.id === selectedSongIdRef.current) ?? null;
+      const availableTuningIds = new Set(getAllTunings(updatedTunings).map((t) => t.id));
+      const fallbackTuningId =
+        currentSong?.tuningId && availableTuningIds.has(currentSong.tuningId)
+          ? currentSong.tuningId
+          : 'standard';
       setFretboardExplore((prev) =>
-        prev.tuningId === tuning.id ? { ...prev, tuningId: 'standard' } : prev
+        prev.tuningId === tuning.id
+          ? { ...prev, tuningId: fallbackTuningId, touched: { ...prev.touched, tuning: false } }
+          : prev
       );
       setDeleteTuningPrompt(null);
     } catch (err) {
@@ -829,21 +846,25 @@ export const App: React.FC = () => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
+        if (e.repeat) return;
         setSidebarOpen((open) => !open);
         return;
       }
       if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
+        if (e.repeat) return;
         setFretboardOpen((open) => !open);
         return;
       }
       if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
+        if (e.repeat) return;
         handleToggleTimer();
         return;
       }
       if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault();
+        if (e.repeat) return;
         handleToggleMetronome();
         return;
       }
@@ -883,20 +904,22 @@ export const App: React.FC = () => {
       scaleId: song.key?.scaleId ?? 'natural-minor',
       tuningId: song.tuningId ?? 'standard',
       capo: song.capo ?? 0,
+      touched: { key: false, tuning: false, capo: false },
     });
   }, []);
 
   const handleSaveFretboardToSong = useCallback(
     async (state: FretboardExploreState) => {
       if (!selectedSong) return;
+      const patch = computeFretboardSongPatch(selectedSong, state);
       const updated = await window.guitarToolbox.updateSong({
         id: selectedSong.id,
         title: selectedSong.title,
         artist: selectedSong.artist,
         attachments: selectedSong.attachments,
-        key: { tonic: state.writtenTonic, scaleId: state.scaleId },
-        tuningId: state.tuningId,
-        capo: state.capo,
+        key: patch.key,
+        tuningId: patch.tuningId,
+        capo: patch.capo,
         targetBpm: selectedSong.targetBpm ?? null,
         timeSignature: selectedSong.timeSignature ?? null,
         sections: selectedSong.sections,
@@ -908,6 +931,9 @@ export const App: React.FC = () => {
           ? { ...prev, songs: prev.songs.map((s) => (s.id === updated.id ? updated : s)) }
           : prev
       );
+      if (selectedSongIdRef.current === updated.id) {
+        setFretboardExplore((prev) => reconcileFretboardAfterSave(prev, updated, patch));
+      }
     },
     [selectedSong]
   );
