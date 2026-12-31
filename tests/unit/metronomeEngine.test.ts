@@ -36,6 +36,7 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
   let resumeGate: Promise<void> | null = null;
   let initialCtxState: 'running' | 'suspended' = 'running';
   let offlineRenderCount = 0;
+  let offlineRenderError: Error | null = null;
 
   function activeSources(): RecordedSource[] {
     return sources.filter((s) => !s.stoppedImmediately && s.startTime !== null);
@@ -59,6 +60,7 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
     resumeGate = null;
     initialCtxState = 'running';
     offlineRenderCount = 0;
+    offlineRenderError = null;
 
     class FakeAudioContext {
       sampleRate = 48000;
@@ -202,6 +204,9 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
         };
       }
       startRendering() {
+        if (offlineRenderError) {
+          return Promise.reject(offlineRenderError);
+        }
         const id = ++offlineRenderCount;
         return Promise.resolve({
           id,
@@ -686,5 +691,59 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
     expect(engine.getSnapshot().settings.accents).toHaveLength(7);
     expect(engine.getSnapshot().settings.accents[5]).toBe('silent');
     engine.destroy();
+  });
+
+  it('notifies running=false when sample rendering fails on first start and after an earlier start and stop', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Case A: first start fails
+      offlineRenderError = new Error('offline render failed');
+      const stateA: Array<{ running: boolean; bpm: number }> = [];
+      const engineA = new MetronomeAudioEngine(
+        { ...createDefaultMetronomeConfig(), bpm: 120 },
+        {
+          onBeat: vi.fn(),
+          onRunningChange: (running, bpm) => stateA.push({ running, bpm }),
+        }
+      );
+
+      await engineA.start();
+      expect(engineA.isRunning()).toBe(false);
+      expect(stateA).toEqual([{ running: false, bpm: 120 }]);
+      engineA.destroy();
+
+      // Case B: earlier start and stop succeeded, then a later start fails rendering
+      offlineRenderError = null;
+      const stateB: Array<{ running: boolean; bpm: number }> = [];
+      const engineB = new MetronomeAudioEngine(
+        { ...createDefaultMetronomeConfig(), bpm: 110 },
+        {
+          onBeat: vi.fn(),
+          onRunningChange: (running, bpm) => stateB.push({ running, bpm }),
+        }
+      );
+
+      await engineB.start();
+      expect(engineB.isRunning()).toBe(true);
+      engineB.stop();
+      expect(stateB).toEqual([
+        { running: true, bpm: 110 },
+        { running: false, bpm: 110 },
+      ]);
+
+      // Drop cached samples (e.g. after destroy/context reset) and fail next render
+      engineB.destroy();
+      offlineRenderError = new Error('offline render failed again');
+      await engineB.start();
+      expect(engineB.isRunning()).toBe(false);
+      expect(stateB).toEqual([
+        { running: true, bpm: 110 },
+        { running: false, bpm: 110 },
+        { running: false, bpm: 110 },
+      ]);
+      engineB.destroy();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
