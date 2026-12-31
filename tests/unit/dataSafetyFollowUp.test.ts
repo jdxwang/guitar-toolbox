@@ -167,22 +167,43 @@ describe('Data safety follow-up', () => {
       expect(await local.loadRecovery(original)).toBeNull();
     });
 
-    it('reports damaged or unreadable recovery snapshots while still checking remaining candidates', async () => {
+    it('reports and quarantines damaged recovery snapshots, keeps unreadable ones in place, and still checks remaining candidates', async () => {
       await local.saveRecovery(makeSnapshot(original));
       const idFile = (await fs.readdir(tmpRoot)).find((name) => name.startsWith('recovery-'));
       expect(idFile).toBeTruthy();
       const idFilePath = path.join(tmpRoot, idFile!);
 
-      // Damaged JSON throws instead of silently returning null
+      // Damaged JSON throws once, renames to .corrupt-..., and does not repeat on the next load
       await fs.writeFile(idFilePath, '{not valid json', 'utf8');
       await expect(local.loadRecovery(original)).rejects.toThrow(/damaged/i);
+      await expect(fs.access(idFilePath)).rejects.toThrow();
+      const corruptCopies = (await fs.readdir(tmpRoot)).filter((n) => n.includes('.corrupt-'));
+      expect(corruptCopies).toHaveLength(1);
+      expect(await local.loadRecovery(original)).toBeNull();
 
-      // Invalid schema also throws
-      await fs.writeFile(idFilePath, JSON.stringify({ schemaVersion: 1 }), 'utf8');
+      // Legacy recovery.json with invalid schema is reported once, quarantined, and does not poison other libraries
+      const legacyPath = path.join(tmpRoot, 'recovery.json');
+      await fs.writeFile(legacyPath, JSON.stringify({ schemaVersion: 1 }), 'utf8');
       await expect(local.loadRecovery(original)).rejects.toThrow(/damaged/i);
+      await expect(fs.access(legacyPath)).rejects.toThrow();
+      expect(await local.loadRecovery(impostor)).toBeNull();
 
-      // If another candidate has a valid snapshot for the library, it still loads
+      // If an earlier candidate is damaged and a later candidate is valid, the valid snapshot still loads
+      await fs.writeFile(idFilePath, '{broken', 'utf8');
       await local.saveRecovery(makeSnapshot({ libraryPath: original.libraryPath }));
+      expect((await local.loadRecovery(original))?.groupId).toBe('grp-1');
+      await expect(fs.access(idFilePath)).rejects.toThrow();
+      await local.clearRecovery(original);
+
+      // An unreadable file (e.g. locked/EACCES) throws without being renamed and loads once readable again
+      await local.saveRecovery(makeSnapshot(original));
+      await makeFileUnreadable(idFilePath);
+      try {
+        await expect(local.loadRecovery(original)).rejects.toThrow();
+        await fs.access(idFilePath);
+      } finally {
+        await restoreFileAccess(idFilePath);
+      }
       expect((await local.loadRecovery(original))?.groupId).toBe('grp-1');
     });
 

@@ -895,6 +895,14 @@ test('Failed archive/delete, failed Retry Now, and repeated recovery save failur
       await expect(reopenedBanner).toContainText('Could not read practice recovery data');
       await expect(reopenedBanner).toContainText('damaged');
       await expect(reopenedBanner).not.toContainText('Error invoking remote method');
+
+      // The damaged file was moved aside to a .corrupt-... backup, so reopening does not repeat the error
+      const userDataFiles = await fs.readdir(userData);
+      expect(userDataFiles.some((f) => f.includes('.corrupt-'))).toBe(true);
+      expect(userDataFiles).not.toContain(`recovery-${recoveryHash}.json`);
+      await reopened.page.reload();
+      await expect(reopened.page.getByTestId('song-list')).toContainText('Error Test Song');
+      await expect(reopened.page.getByTestId('action-error-banner')).not.toBeVisible();
     } finally {
       await reopened.app.close().catch(() => {});
     }
