@@ -46,6 +46,7 @@ import {
   type FretboardExploreState,
 } from './components/FretboardDrawer';
 import { ActionMenu, openActionMenuOnRightClick } from './components/ActionMenu';
+import { BottomMenu } from './components/BottomMenu';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomePopover } from './components/MetronomePopover';
 import { Modal } from './components/Modal';
@@ -1928,76 +1929,17 @@ export const App: React.FC = () => {
 
       <footer className="bottom-bar">
         <div className="bottom-bar-group bottom-left">
-          <button
-            ref={bottomMenuBtnRef}
-            type="button"
-            className="btn btn-icon bottom-menu-btn"
-            aria-label="Menu"
-            title="Menu"
-            data-testid="bottom-menu-toggle"
-            popoverTarget="bottom-bar-menu"
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-          </button>
-          <div
-            id="bottom-bar-menu"
-            popover="auto"
-            className="action-menu bottom-menu-popover"
-            data-testid="bottom-menu"
-          >
-            {library && (
-              <>
-                <div className="bottom-menu-path" title={library.libraryPath}>
-                  {library.libraryPath}
-                </div>
-                <button
-                  type="button"
-                  className="action-menu-item"
-                  popoverTarget="bottom-bar-menu"
-                  popoverTargetAction="hide"
-                  onClick={() => void handleSwitchLibrary()}
-                >
-                  Switch Library
-                </button>
-                <div className="bottom-menu-divider" />
-              </>
-            )}
-            <button
-              type="button"
-              className="action-menu-item"
-              popoverTarget="bottom-bar-menu"
-              popoverTargetAction="hide"
-              onClick={() => void handleToggleTheme()}
-            >
-              {theme === 'light' ? 'Dark Theme' : 'Light Theme'}
-            </button>
-            <button
-              type="button"
-              className="action-menu-item action-menu-check"
-              role="menuitemcheckbox"
-              aria-checked={startTimerWithMetronome}
-              data-testid="auto-timer-toggle"
-              onClick={() => void handleToggleStartTimerWithMetronome(!startTimerWithMetronome)}
-            >
-              <span className="menu-check-mark" aria-hidden>
-                {startTimerWithMetronome ? '✓' : ''}
-              </span>
-              <span>Start timer with metronome</span>
-            </button>
-          </div>
+          <BottomMenu
+            buttonRef={bottomMenuBtnRef}
+            libraryPath={library?.libraryPath ?? null}
+            theme={theme}
+            startTimerWithMetronome={startTimerWithMetronome}
+            onSwitchLibrary={() => void handleSwitchLibrary()}
+            onToggleTheme={() => void handleToggleTheme()}
+            onToggleStartTimerWithMetronome={(enabled) =>
+              void handleToggleStartTimerWithMetronome(enabled)
+            }
+          />
         </div>
 
         <div className="bottom-bar-group bottom-center">
