@@ -4,6 +4,12 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Fixed
+
+- Dropdowns and the volume slider inside the metronome settings panel now keep keyboard input instead of changing the tempo or turning PDF pages.
+- Scrolling back to the top in Scroll view now shows page 1 even when the first page is shorter than the window's reading line.
+- Custom tuning **Written shift** now accepts a leading `+` (such as `+2`) and shows a validation error instead of silently saving `0` or clamping out-of-range values when you click **Save Tuning**.
+
 ## [0.4.1] - 2026-12-31
 
 ### Fixed
