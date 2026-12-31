@@ -103,6 +103,17 @@ describe('pdfReader core logic', () => {
     ).toBe(4);
   });
 
+  it('activates page 1 when scrolled to the top even if page 1 ends above the 35% anchor', () => {
+    const shortTopPages = [
+      { page: 1, top: 16, bottom: 276 },
+      { page: 2, top: 292, bottom: 552 },
+      { page: 3, top: 568, bottom: 828 },
+    ];
+    expect(pickActiveScrollPage(shortTopPages, 930, { atTop: true })).toBe(1);
+    expect(pickActiveScrollPage(shortTopPages, 930, { atTop: false })).toBe(2);
+    expect(pickActiveScrollPage(shortTopPages, 930, { atTop: true, pinnedPage: 2 })).toBe(2);
+  });
+
   it('selects adjacent pages to prepare (next first, then previous)', () => {
     expect(getAdjacentSongPagesToPrepare(1, 6, 'single')).toEqual([2]);
     expect(getAdjacentSongPagesToPrepare(3, 6, 'single')).toEqual([4, 2]);
