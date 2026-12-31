@@ -775,11 +775,6 @@ export class TapTempoTracker {
     this.maxIntervals = maxIntervals;
   }
 
-  reset(): void {
-    this.lastTapMs = null;
-    this.intervals = [];
-  }
-
   tap(nowMs: number): number | null {
     if (this.lastTapMs === null || nowMs - this.lastTapMs > this.resetMs) {
       this.intervals = [];

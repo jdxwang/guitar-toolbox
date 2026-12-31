@@ -11,7 +11,6 @@
   --accent-text: #1d4ed8;
   --accent-soft: #dbeafe;
   --danger: #dc2626;
-  --danger-hover: #b91c1c;
   --danger-text: #b91c1c;
   --danger-soft: #fee2e2;
   --warn-bg: #fef3c7;
@@ -58,7 +57,6 @@
   --accent-text: #60a5fa;
   --accent-soft: #1e3a5f;
   --danger: #dc2626;
-  --danger-hover: #b91c1c;
   --danger-text: #f87171;
   --danger-soft: #3f1d1d;
   --warn-bg: #3b2d12;
@@ -454,13 +452,6 @@ textarea {
 .bottom-history-count {
   font-size: var(--text-xs);
   font-weight: 600;
-}
-
-.bottom-divider {
-  width: 1px;
-  height: 20px;
-  background: var(--border);
-  flex-shrink: 0;
 }
 
 .btn.bottom-menu-btn {
@@ -911,10 +902,6 @@ dialog.modal-dialog::backdrop {
   font-size: var(--text-sm);
 }
 
-.text-danger {
-  color: var(--danger-text);
-}
-
 .flex-1 {
   flex: 1;
 }
@@ -935,12 +922,6 @@ dialog.modal-dialog::backdrop {
   gap: var(--space-2);
 }
 
-.row-md {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
 .inline-row-sm {
   display: inline-flex;
   align-items: center;
@@ -959,13 +940,6 @@ dialog.modal-dialog::backdrop {
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
-}
-
-.row-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
 }
 
 .stack-sm {
@@ -1026,14 +1000,6 @@ dialog.modal-dialog::backdrop {
   width: auto;
   padding: 1px 6px;
   font-size: var(--text-xs);
-}
-
-.input-tuning-name {
-  width: 170px;
-}
-
-.input-tuning-notes {
-  width: 220px;
 }
 
 .input-tuning-strings,

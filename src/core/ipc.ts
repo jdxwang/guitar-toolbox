@@ -216,7 +216,6 @@ export interface GuitarToolboxApi {
   /** Called once a PDF has been picked and its import begins */
   onImportStarted: (listener: () => void) => () => void;
   importPdfFromPath?: (sourceFilePath: string) => Promise<ImportPdfResult>;
-  readDocumentPdfBytes: (documentId: string) => Promise<Uint8Array>;
   getDocumentPdfInfo: (documentId: string) => Promise<{ fileSize: number }>;
   readDocumentPdfRange: (documentId: string, start: number, end: number) => Promise<Uint8Array>;
   getSongViewState: (songId: string) => Promise<StoredSongViewState | null>;

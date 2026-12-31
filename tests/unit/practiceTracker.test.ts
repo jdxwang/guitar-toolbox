@@ -15,7 +15,7 @@ import {
 import {
   BACKUP_MARKER_FILENAME,
   LibraryStore,
-  runDailyBackup,
+  runDailyBackupWithReport,
 } from '../../src/main/storage/libraryStore';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
 
@@ -331,11 +331,11 @@ describe('Practice log cross-device edits, retry queue, truncated lines, and dai
       }
 
       // Run backup for a new day (2026-12-24)
-      const created = await runDailyBackup(tmpDir, new Date('2026-12-24T08:00:00Z'));
-      expect(created).toBe(true);
+      const created = await runDailyBackupWithReport(tmpDir, new Date('2026-12-24T08:00:00Z'));
+      expect(created.status).toBe('created');
       // Second call on same day is a no-op
-      const createdAgain = await runDailyBackup(tmpDir, new Date('2026-12-24T12:00:00Z'));
-      expect(createdAgain).toBe(false);
+      const createdAgain = await runDailyBackupWithReport(tmpDir, new Date('2026-12-24T12:00:00Z'));
+      expect(createdAgain.status).toBe('already_exists');
 
       const dayDirs = (await fs.readdir(backupsRoot))
         .filter((n) => /^\d{4}-\d{2}-\d{2}$/.test(n))

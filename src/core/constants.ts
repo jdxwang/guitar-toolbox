@@ -27,8 +27,6 @@ export const TONICS = [
   'B',
 ] as const;
 
-export type Tonic = (typeof TONICS)[number];
-
 export interface ScaleMetadata {
   id: string;
   name: string;

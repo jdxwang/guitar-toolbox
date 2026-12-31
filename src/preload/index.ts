@@ -74,8 +74,6 @@ const api: GuitarToolboxApi = {
         simulatePowerResume: () => ipcRenderer.invoke('test:simulatePowerResume'),
       }
     : {}),
-  readDocumentPdfBytes: (documentId: string) =>
-    ipcRenderer.invoke('library:readDocumentPdfBytes', documentId),
   getDocumentPdfInfo: (documentId: string) =>
     ipcRenderer.invoke('library:getDocumentPdfInfo', documentId),
   readDocumentPdfRange: (documentId: string, start: number, end: number) =>

@@ -3,7 +3,6 @@ import type { CustomTuning } from './schemas';
 
 export type FretCount = 12 | 15 | 22 | 24;
 export const FRET_COUNT_OPTIONS: readonly FretCount[] = [12, 15, 22, 24] as const;
-export const DEFAULT_FRET_COUNT: FretCount = 22;
 
 export type FretboardPitchView = 'written' | 'actual';
 export type FretboardLabelMode = 'note' | 'interval';

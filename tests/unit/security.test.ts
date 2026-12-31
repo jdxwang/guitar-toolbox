@@ -9,7 +9,7 @@ import {
   findContainingGitRepo,
   LibraryStore,
   MAX_PDF_RANGE_BYTES,
-  runDailyBackup,
+  runDailyBackupWithReport,
 } from '../../src/main/storage/libraryStore';
 import { getPdfPageCount } from '../../src/main/storage/pdfMeta';
 import { canSymlinkFiles, renameWhenReleased, symlinkFolder } from '../helpers/platformFs';
@@ -85,7 +85,6 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     expect(reloaded.status).toBe('opened');
 
     for (const tc of maliciousCases) {
-      await expect(store.readDocumentPdfBytes(tc.id)).rejects.toThrow(/outside library/i);
       await expect(store.getDocumentPdfInfo(tc.id)).rejects.toThrow(/outside library/i);
       await expect(store.readDocumentPdfRange(tc.id, 0, 16)).rejects.toThrow(/outside library/i);
     }
@@ -305,12 +304,12 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     expect(await fs.readFile(outsideKeyPath, 'utf8')).toBe('TOP-SECRET-KEY-DATA');
 
     // Run a daily backup on a new day and verify no symlinked file was copied into the backup
-    const backupCreated = await runDailyBackup(
+    const backupResult = await runDailyBackupWithReport(
       libraryDir,
       new Date('2026-12-24T08:00:00Z'),
       reloaded.state.meta.libraryId
     );
-    expect(backupCreated).toBe(true);
+    expect(['created', 'incomplete']).toContain(backupResult.status);
     const dayBackup = path.join(libraryDir, 'backups', '2026-12-24');
     await expect(fs.access(path.join(dayBackup, 'songs', 'linked-song.json'))).rejects.toThrow();
     await expect(
@@ -399,8 +398,12 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
       );
     }
 
-    const created = await runDailyBackup(libraryDir, new Date('2026-12-24T08:00:00Z'), libraryId);
-    expect(created).toBe(true);
+    const backupResult = await runDailyBackupWithReport(
+      libraryDir,
+      new Date('2026-12-24T08:00:00Z'),
+      libraryId
+    );
+    expect(backupResult.status).toBe('created');
 
     // Unmarked, foreign-library, and symlinked dated folders must ALL remain intact
     expect(await fs.readFile(path.join(unmarkedDir, 'user-file.txt'), 'utf8')).toBe('unmarked');
@@ -417,11 +420,11 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     await fs.access(path.join(backupsRoot, '2026-11-04'));
     await fs.access(path.join(backupsRoot, '2026-12-24'));
 
-    // Also verify runDailyBackup refuses when backups/ itself is a symlink
+    // Also verify runDailyBackupWithReport refuses when backups/ itself is a symlink
     await fs.rm(backupsRoot, { recursive: true, force: true });
     await symlinkFolder(outsideTargetDir, backupsRoot);
     await expect(
-      runDailyBackup(libraryDir, new Date('2026-12-25T08:00:00Z'), libraryId)
+      runDailyBackupWithReport(libraryDir, new Date('2026-12-25T08:00:00Z'), libraryId)
     ).rejects.toThrow(/symlink/i);
     expect(await fs.readFile(path.join(outsideTargetDir, 'precious.txt'), 'utf8')).toBe(
       'do not delete'
@@ -460,12 +463,12 @@ describe('Security: untrusted paths, Git repo rejection, and ignore rules', () =
     });
 
     try {
-      const created = await runDailyBackup(
+      const backupResult = await runDailyBackupWithReport(
         libraryDir,
         new Date('2026-12-24T08:00:00Z'),
         opened.state.meta.libraryId
       );
-      expect(created).toBe(true);
+      expect(['created', 'incomplete']).toContain(backupResult.status);
       expect(swapped).toBe(true);
 
       // The swapped symlink must NOT have been copied into the backup

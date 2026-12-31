@@ -202,19 +202,6 @@ export async function readLibraryFileText(
   }
 }
 
-export async function readLibraryFileBytes(
-  libraryRoot: string,
-  relativePath: string | readonly string[]
-): Promise<Uint8Array> {
-  const handle = await openLibraryFileReadOnly(libraryRoot, relativePath);
-  try {
-    const buf = await handle.readFile();
-    return new Uint8Array(buf);
-  } finally {
-    await handle.close().catch(() => {});
-  }
-}
-
 /**
  * Copies a regular file from inside the library to destPath by opening the source
  * with O_NOFOLLOW and reading directly from that open file descriptor so a swap

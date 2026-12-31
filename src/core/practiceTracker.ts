@@ -8,12 +8,6 @@ export interface TempoSegment {
   seconds: number;
 }
 
-export interface BestTempos {
-  perfect: number | null;
-  clean: number | null;
-  sloppy: number | null;
-}
-
 export interface PracticeDraftRecord {
   id: string;
   groupId: string;
@@ -155,13 +149,9 @@ export function getHighestTempoUsed(segments: readonly TempoSegment[]): number |
 
 /**
  * Merges append-only practice records across devices:
- * highest revision wins, then latest updatedAt. Deleted records are excluded
- * unless includeDeleted is true.
+ * highest revision wins, then latest updatedAt. Deleted records are excluded.
  */
-export function mergePracticeRecords(
-  records: readonly PracticeRecord[],
-  options?: { includeDeleted?: boolean }
-): PracticeRecord[] {
+export function mergePracticeRecords(records: readonly PracticeRecord[]): PracticeRecord[] {
   const latestById = new Map<string, PracticeRecord>();
   for (const rec of records) {
     const prev = latestById.get(rec.id);
@@ -176,7 +166,7 @@ export function mergePracticeRecords(
 
   const merged: PracticeRecord[] = [];
   for (const rec of latestById.values()) {
-    if (options?.includeDeleted || !rec.deleted) {
+    if (!rec.deleted) {
       merged.push(rec);
     }
   }
@@ -380,10 +370,6 @@ export class PracticeTimerEngine {
     return this.status;
   }
 
-  getGroupId(): string | null {
-    return this.groupId;
-  }
-
   getCurrentDraft(): PracticeDraftRecord | null {
     return this.currentDraft ? cloneDraft(this.currentDraft) : null;
   }
@@ -404,15 +390,6 @@ export class PracticeTimerEngine {
       }
     }
     return Math.floor(totalMs / 1000);
-  }
-
-  getCurrentDraftSeconds(nowMs: number): number {
-    if (!this.currentDraft) return 0;
-    let ms = this.currentDraft.activeMs;
-    if (this.status === 'running' && this.lastTickMs !== null) {
-      ms += Math.max(0, nowMs - this.lastTickMs);
-    }
-    return Math.floor(ms / 1000);
   }
 
   start(activity: PracticeActivity, nowMs: number, metronomeBpm: number | null): void {

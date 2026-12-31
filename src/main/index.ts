@@ -771,12 +771,6 @@ function registerIpcHandlers(): void {
     });
   }
 
-  ipcMain.handle('library:readDocumentPdfBytes', async (_event, rawDocId: unknown) => {
-    const docId = SafeIdSchema.parse(rawDocId);
-    const store = await getLibraryStore();
-    return store.readDocumentPdfBytes(docId);
-  });
-
   ipcMain.handle('library:getDocumentPdfInfo', async (_event, rawDocId: unknown) => {
     const docId = SafeIdSchema.parse(rawDocId);
     const store = await getLibraryStore();

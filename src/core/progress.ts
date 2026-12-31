@@ -18,8 +18,6 @@ export interface PeriodTotals {
   thisWeekSeconds: number;
   thisMonthSeconds: number;
   allTimeSeconds: number;
-  weekStartDate: string;
-  monthStartDate: string;
 }
 
 export const REMOVED_SECTIONS_ID = '__removed_sections__';
@@ -40,7 +38,6 @@ export interface TempoChartPoint {
   localDate: string;
   startedAt: string;
   sectionId: string | null;
-  sectionName: string | null;
   isRemovedSection: boolean;
   perfect: number | null;
   clean: number | null;
@@ -65,8 +62,6 @@ export interface SongProgressSummary {
   targetBpm: number | null;
   totalSeconds: number;
   lastPractisedDate: string | null;
-  lastPractisedAt: string | null;
-  recordCount: number;
   wholeSongSeconds: number;
   wholeSongBestTempos: BestTemposSummary;
   wholeSongProgress: ProgressToTarget;
@@ -129,8 +124,6 @@ export function computePeriodTotals(
     thisWeekSeconds,
     thisMonthSeconds,
     allTimeSeconds,
-    weekStartDate,
-    monthStartDate,
   };
 }
 
@@ -200,7 +193,6 @@ export function computeSongProgress(
 
   let totalSeconds = 0;
   let lastPractisedDate: string | null = null;
-  let lastPractisedAt: string | null = null;
 
   const wholeSongRecords: PracticeRecord[] = [];
   const bySection = new Map<string, PracticeRecord[]>();
@@ -209,9 +201,6 @@ export function computeSongProgress(
     totalSeconds += rec.activeSeconds;
     if (lastPractisedDate === null || rec.localDate > lastPractisedDate) {
       lastPractisedDate = rec.localDate;
-    }
-    if (lastPractisedAt === null || rec.startedAt > lastPractisedAt) {
-      lastPractisedAt = rec.startedAt;
     }
 
     if (rec.activity.type === 'song') {
@@ -303,7 +292,6 @@ export function computeSongProgress(
         localDate: rec.localDate,
         startedAt: rec.startedAt,
         sectionId: secId,
-        sectionName: secId ? (sectionNameById.get(secId) ?? 'Removed sections') : null,
         isRemovedSection,
         perfect: rec.bestTempos.perfect,
         clean: rec.bestTempos.clean,
@@ -326,8 +314,6 @@ export function computeSongProgress(
     targetBpm: song.targetBpm ?? null,
     totalSeconds,
     lastPractisedDate,
-    lastPractisedAt,
-    recordCount: songRecords.length,
     wholeSongSeconds,
     wholeSongBestTempos,
     wholeSongProgress,
