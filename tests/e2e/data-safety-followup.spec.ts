@@ -658,9 +658,10 @@ test('An unreadable config still opens a window, and is neither replaced nor for
     await makeFileUnreadable(configPath);
     ({ app, page } = await launch());
     await expect(page.getByLabel('Or enter a library folder path')).toBeVisible();
-    await expect(page.getByRole('alert')).toContainText(
-      "You don't have permission to write to this folder."
-    );
+    const configAlert = page.getByRole('alert');
+    await expect(configAlert).toContainText('config.json');
+    await expect(configAlert).not.toContainText('write to this folder');
+    await expect(configAlert).not.toContainText('Error invoking remote method');
 
     // Saving a preference must fail rather than replace the file with defaults
     const saveResult = await page.evaluate(() =>
@@ -873,6 +874,30 @@ test('Failed archive/delete, failed Retry Now, and repeated recovery save failur
     });
     await page.getByTestId('timer-toggle').click(); // resume -> fails again
     await expect(errorBanner).toBeVisible();
+
+    // 5. A damaged recovery snapshot on disk reports in the error banner when reopening
+    await app.close();
+    const userData = path.join(tmpRoot, 'userData');
+    const libMeta = JSON.parse(await fs.readFile(path.join(libraryDir, 'library.json'), 'utf8')) as {
+      libraryId: string;
+    };
+    const { createHash } = await import('node:crypto');
+    const recoveryHash = createHash('sha256')
+      .update(`id:${libMeta.libraryId}`)
+      .digest('hex')
+      .slice(0, 16);
+    await fs.writeFile(path.join(userData, `recovery-${recoveryHash}.json`), '{broken json', 'utf8');
+
+    const reopened = await launch();
+    try {
+      const reopenedBanner = reopened.page.getByTestId('action-error-banner');
+      await expect(reopenedBanner).toBeVisible();
+      await expect(reopenedBanner).toContainText('Could not read practice recovery data');
+      await expect(reopenedBanner).toContainText('damaged');
+      await expect(reopenedBanner).not.toContainText('Error invoking remote method');
+    } finally {
+      await reopened.app.close().catch(() => {});
+    }
 
     expect(pageErrors).toEqual([]);
   } finally {

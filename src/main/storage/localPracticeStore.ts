@@ -73,20 +73,48 @@ export class LocalPracticeStore {
   }
 
   private async readRecoveryFile(filePath: string): Promise<RecoverySnapshot | null> {
+    let raw: string;
     try {
-      const raw = await fs.readFile(filePath, 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      const res = RecoverySnapshotSchema.safeParse(parsed);
-      return res.success ? res.data : null;
-    } catch {
-      return null;
+      raw = await fs.readFile(filePath, 'utf8');
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') {
+        return null;
+      }
+      throw err;
     }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(
+        `The recovery file (${path.basename(filePath)}) is damaged and could not be read.`,
+        { cause: err }
+      );
+    }
+
+    const res = RecoverySnapshotSchema.safeParse(parsed);
+    if (!res.success) {
+      throw new Error(
+        `The recovery file (${path.basename(filePath)}) is damaged and could not be read.`
+      );
+    }
+    return res.data;
   }
 
   async loadRecovery(library: LibraryRef): Promise<RecoverySnapshot | null> {
+    let firstError: unknown = null;
     for (const filePath of this.getRecoveryCandidates(library)) {
-      const snapshot = await this.readRecoveryFile(filePath);
-      if (snapshot && belongsToLibrary(snapshot, library)) return snapshot;
+      try {
+        const snapshot = await this.readRecoveryFile(filePath);
+        if (snapshot && belongsToLibrary(snapshot, library)) return snapshot;
+      } catch (err) {
+        if (firstError === null) firstError = err;
+      }
+    }
+    if (firstError !== null) {
+      throw firstError;
     }
     return null;
   }
@@ -103,9 +131,13 @@ export class LocalPracticeStore {
 
   async clearRecovery(library: LibraryRef): Promise<void> {
     for (const filePath of this.getRecoveryCandidates(library)) {
-      const snapshot = await this.readRecoveryFile(filePath);
-      if (snapshot && belongsToLibrary(snapshot, library)) {
-        await fs.unlink(filePath).catch(() => {});
+      try {
+        const snapshot = await this.readRecoveryFile(filePath);
+        if (snapshot && belongsToLibrary(snapshot, library)) {
+          await fs.unlink(filePath).catch(() => {});
+        }
+      } catch {
+        // Ignore unreadable or damaged candidate files when clearing recovery
       }
     }
   }
