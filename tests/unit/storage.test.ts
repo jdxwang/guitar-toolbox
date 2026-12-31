@@ -522,7 +522,26 @@ describe('LibraryStore and storage rules', () => {
       cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 180 });
       await expect(cfgStore.flushMetronomeSetup()).rejects.toThrow('disk full');
 
+      // Re-flushing without rescheduling retries the failed setup
+      await cfgStore.flushMetronomeSetup();
+      expect((await new LocalConfigStore(userData).load()).metronomeSetup?.bpm).toBe(180);
+
+      // If a newer setup arrives while a write is failing, the newer setup is kept
+      let rejectWrite!: (err: Error) => void;
+      writeSpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectWrite = reject;
+          })
+      );
+      cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 185 });
+      const failingFlush = cfgStore.flushMetronomeSetup();
+      // Wait for update() to reach writeJsonAtomic, then schedule a newer setup
+      await new Promise((resolve) => setTimeout(resolve, 10));
       cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 190 });
+      rejectWrite(new Error('transient write error'));
+      await expect(failingFlush).rejects.toThrow('transient write error');
+
       await cfgStore.flushMetronomeSetup();
       expect((await new LocalConfigStore(userData).load()).metronomeSetup?.bpm).toBe(190);
     } finally {

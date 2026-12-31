@@ -120,6 +120,13 @@ export class LocalConfigStore {
     }
     const setup = this.pendingMetronomeSetup;
     this.pendingMetronomeSetup = null;
-    await this.update((curr) => ({ ...curr, metronomeSetup: setup }));
+    try {
+      await this.update((curr) => ({ ...curr, metronomeSetup: setup }));
+    } catch (err) {
+      if (this.pendingMetronomeSetup === null) {
+        this.pendingMetronomeSetup = setup;
+      }
+      throw err;
+    }
   }
 }
