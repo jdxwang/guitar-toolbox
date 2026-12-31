@@ -4,6 +4,8 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-31
+
 ### Fixed
 
 - Stopping the metronome mid-bar now applies pending tempo, time signature, and beat-accent changes instead of discarding them.
@@ -154,7 +156,8 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.4...v0.4.0
 [0.3.4]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/jdxwang/guitar-toolbox/compare/v0.3.2...v0.3.3
