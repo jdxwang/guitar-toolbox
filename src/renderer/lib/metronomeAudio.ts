@@ -227,10 +227,11 @@ export class MetronomeAudioEngine {
           : this.settings.mutedBars,
       };
       const normalized = normalizeMetronomeConfig(next);
-      // Preserve accents past the current beat count when explicitly provided (e.g. while a signature change waits)
-      this.settings = patch.accents
-        ? { ...normalized, accents: [...patch.accents] }
-        : normalized;
+      // Preserve accents past the current beat count (e.g. while a signature change waits)
+      this.settings = {
+        ...normalized,
+        accents: patch.accents ? [...patch.accents] : this.settings.accents,
+      };
     });
     this.emitSnapshot();
   }

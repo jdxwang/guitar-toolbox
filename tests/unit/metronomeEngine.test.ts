@@ -659,4 +659,32 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
     expect(afterChange[1]! - afterChange[0]!).toBeCloseTo(60 / 80, 3);
     engineB.destroy();
   });
+
+  it('keeps edited accents past the pending time signature beat count when updating other options', async () => {
+    const engine = new MetronomeAudioEngine(
+      {
+        ...createDefaultMetronomeConfig(),
+        bpm: 120,
+        timeSignature: { beats: 7, unit: 8 },
+        accents: ['accent', 'normal', 'normal', 'normal', 'normal', 'normal', 'normal'],
+      },
+      { onBeat: vi.fn(), onRunningChange: vi.fn() }
+    );
+
+    await engine.start();
+    advanceClock(0.3);
+
+    // Switch to 4/4 (waits for the next bar)
+    engine.setTimeSignature({ beats: 4, unit: 4 }, 'bottom');
+    // Silence beat 6 (index 5) while 7/8 is still finishing its bar
+    engine.updateOptions({
+      accents: ['accent', 'normal', 'normal', 'normal', 'normal', 'silent', 'normal'],
+    });
+    // Change subdivision before the bar line
+    engine.updateOptions({ subdivision: '2' });
+
+    expect(engine.getSnapshot().settings.accents).toHaveLength(7);
+    expect(engine.getSnapshot().settings.accents[5]).toBe('silent');
+    engine.destroy();
+  });
 });
