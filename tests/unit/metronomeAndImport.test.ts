@@ -238,10 +238,47 @@ describe('Phase 6: #38 MetronomeAudioEngine ignores stale BPM during rapid tempo
         return {
           gain: {
             value: 1,
+            cancelScheduledValues: vi.fn(),
             setValueAtTime: vi.fn(),
             linearRampToValueAtTime: vi.fn(),
             exponentialRampToValueAtTime: vi.fn(),
             setTargetAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+      }
+      createBuffer(_channels: number, length: number) {
+        return { getChannelData: () => new Float32Array(length) };
+      }
+      createBufferSource() {
+        return {
+          buffer: null,
+          playbackRate: { value: 1 },
+          onended: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        };
+      }
+    }
+
+    class FakeOfflineAudioContext {
+      sampleRate: number;
+      length: number;
+      destination = {};
+      constructor(_channels: number, length: number, sampleRate: number) {
+        this.length = length;
+        this.sampleRate = sampleRate;
+      }
+      createGain() {
+        return {
+          gain: {
+            value: 1,
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
           },
           connect: vi.fn(),
         };
@@ -269,9 +306,13 @@ describe('Phase 6: #38 MetronomeAudioEngine ignores stale BPM during rapid tempo
           connect: vi.fn(),
         };
       }
+      startRendering() {
+        return Promise.resolve({ length: this.length, sampleRate: this.sampleRate });
+      }
     }
 
     vi.stubGlobal('AudioContext', FakeAudioContext);
+    vi.stubGlobal('OfflineAudioContext', FakeOfflineAudioContext);
     vi.stubGlobal('window', {
       setInterval: (cb: () => void) => {
         intervalCallback = cb;
@@ -280,6 +321,11 @@ describe('Phase 6: #38 MetronomeAudioEngine ignores stale BPM during rapid tempo
       clearInterval: () => {
         intervalCallback = null;
       },
+      setTimeout: (cb: () => void) => {
+        cb();
+        return 1;
+      },
+      clearTimeout: () => {},
       requestAnimationFrame: (cb: FrameRequestCallback) => {
         rafCallback = cb;
         return 1;

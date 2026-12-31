@@ -9,10 +9,18 @@ import {
   type ScheduledClick,
 } from '../../core/metronome';
 import type { TimeSignature } from '../../core/schemas';
+import {
+  renderMetronomeSamples,
+  SUBTICK_GAIN_RATIO,
+  type MetronomeSampleBank,
+} from './metronomeSamples';
 
 const LOOKAHEAD_SEC = 0.15;
 const SCHEDULER_INTERVAL_MS = 25;
 const START_LEAD_SEC = 0.02;
+const COMMIT_GUARD_SEC = 0.005;
+const STOP_FADE_SEC = 0.005;
+const VISUAL_LEAD_SEC = 0.004;
 
 export interface VisualBeatState {
   barNumber: number;
@@ -31,19 +39,31 @@ export interface MetronomeEngineCallbacks {
   onRunningChange: (running: boolean, activeBpm: number) => void;
 }
 
+interface ScheduledAudioClick {
+  clickTime: number;
+  startTime: number;
+  source: AudioBufferSourceNode;
+  gainNode: GainNode | null;
+}
+
 export class MetronomeAudioEngine {
   private readonly scheduler: MetronomeScheduler;
   private readonly callbacks: MetronomeEngineCallbacks;
 
   private audioCtx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private noiseBuffer: AudioBuffer | null = null;
+  private samples: MetronomeSampleBank | null = null;
+  private runGain: GainNode | null = null;
+  private fadingGains = new Set<{ gain: GainNode; timerId: number | null }>();
 
   private volume = 0.8;
   private running = false;
+  private runToken = 0;
+  private startPromise: Promise<void> | null = null;
   private schedulerTimer: number | null = null;
   private rafId: number | null = null;
 
+  private scheduledAudio: ScheduledAudioClick[] = [];
   private visualQueue: Array<{ click: ScheduledClick; bpmVersion: number }> = [];
   private scheduledStopTime: number | null = null;
   private lastReportedBpm: number | null = null;
@@ -71,11 +91,13 @@ export class MetronomeAudioEngine {
 
   setBpm(bpm: number): void {
     const clamped = clampBpm(bpm);
-    this.scheduler.setBpm(clamped);
-    if (this.running) {
-      this.userBpmVersion += 1;
-      this.lastReportedBpm = clamped;
-    }
+    this.mutateScheduler(() => {
+      this.scheduler.setBpm(clamped);
+      if (this.running) {
+        this.userBpmVersion += 1;
+        this.lastReportedBpm = clamped;
+      }
+    });
   }
 
   setTimeSignature(
@@ -83,24 +105,79 @@ export class MetronomeAudioEngine {
     beatUnit?: MetronomeBeatUnit,
     accents?: readonly BeatAccent[]
   ): void {
-    this.scheduler.setTimeSignature(ts, beatUnit, accents);
+    this.mutateScheduler(() => {
+      this.scheduler.setTimeSignature(ts, beatUnit, accents);
+    });
   }
 
-  updateOptions(
-    patch: Parameters<MetronomeScheduler['updateOptions']>[0]
-  ): void {
-    this.scheduler.updateOptions(patch);
+  updateOptions(patch: Parameters<MetronomeScheduler['updateOptions']>[0]): void {
+    this.mutateScheduler(() => {
+      this.scheduler.updateOptions(patch);
+    });
   }
 
   applyConfig(config: MetronomeConfig): void {
-    this.scheduler.applyConfig(config);
-    if (this.running) {
-      const targetBpm = config.speedTrainer.enabled
-        ? clampBpm(config.speedTrainer.startBpm)
-        : clampBpm(config.bpm);
-      this.userBpmVersion += 1;
-      this.lastReportedBpm = targetBpm;
+    this.mutateScheduler(() => {
+      this.scheduler.applyConfig(config);
+      if (this.running) {
+        const targetBpm = config.speedTrainer.enabled
+          ? clampBpm(config.speedTrainer.startBpm)
+          : clampBpm(config.bpm);
+        this.userBpmVersion += 1;
+        this.lastReportedBpm = targetBpm;
+      }
+    });
+  }
+
+  private mutateScheduler(applyChange: () => void): void {
+    if (!this.running || !this.audioCtx) {
+      applyChange();
+      return;
     }
+
+    const now = this.audioCtx.currentTime;
+    // 1. Show any beats already due so an old beat can't later overwrite a new tempo.
+    this.flushDueVisuals(now, 1e-9);
+    // 2. Rewind the scheduler to `now`.
+    this.scheduler.rewindTo(now);
+    // 3. Cancel queued clicks and beat lights later than `now`, and clear any queued trainer stop.
+    this.cancelQueuedAfter(now, true);
+    // 4. Apply the change to the scheduler.
+    applyChange();
+    // 5. Queue again up to the lookahead.
+    this.tickScheduler(now);
+  }
+
+  private cancelQueuedAfter(now: number, keepCommittedGuard: boolean): void {
+    this.visualQueue = this.visualQueue.filter((item) => item.click.time <= now + 1e-9);
+    this.scheduledStopTime = null;
+
+    const cutoff = keepCommittedGuard ? now + COMMIT_GUARD_SEC : now;
+    const remaining: ScheduledAudioClick[] = [];
+    for (const entry of this.scheduledAudio) {
+      if (entry.clickTime > cutoff + 1e-9) {
+        try {
+          entry.source.stop();
+        } catch {
+          // Ignore if already stopped
+        }
+        try {
+          entry.source.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+        if (entry.gainNode) {
+          try {
+            entry.gainNode.disconnect();
+          } catch {
+            // Ignore disconnect errors
+          }
+        }
+      } else {
+        remaining.push(entry);
+      }
+    }
+    this.scheduledAudio = remaining;
   }
 
   private ensureAudioContext(): AudioContext {
@@ -109,59 +186,136 @@ export class MetronomeAudioEngine {
       this.masterGain = this.audioCtx.createGain();
       this.masterGain.gain.value = this.volume;
       this.masterGain.connect(this.audioCtx.destination);
-      this.noiseBuffer = this.createNoiseBuffer(this.audioCtx);
+      this.samples = null;
     }
     return this.audioCtx;
   }
 
-  private createNoiseBuffer(ctx: AudioContext): AudioBuffer {
-    const length = Math.max(1, Math.floor(ctx.sampleRate * 0.05));
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < length; i += 1) {
-      data[i] = Math.random() * 2 - 1;
-    }
-    return buffer;
-  }
+  start(): Promise<void> {
+    if (this.running) return Promise.resolve();
+    if (this.startPromise) return this.startPromise;
 
-  async start(): Promise<void> {
-    if (this.running) return;
-    const ctx = this.ensureAudioContext();
-    if (ctx.state === 'suspended') {
-      try {
-        await ctx.resume();
-      } catch {
-        // Ignore resume errors in headless/no-audio test environments
+    const token = ++this.runToken;
+    const promise = (async () => {
+      const ctx = this.ensureAudioContext();
+      if (ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch {
+          // Ignore resume errors in headless/no-audio test environments
+        }
       }
-    }
+      if (token !== this.runToken || this.audioCtx !== ctx) return;
 
-    this.visualQueue = [];
-    this.scheduledStopTime = null;
-    this.userBpmVersion = 0;
-    this.running = true;
+      if (!this.samples) {
+        try {
+          const rendered = await renderMetronomeSamples(ctx.sampleRate);
+          if (token !== this.runToken || this.audioCtx !== ctx) return;
+          this.samples = rendered;
+        } catch (err) {
+          console.error('Failed to render metronome samples:', err);
+          return;
+        }
+      }
 
-    const startTime = ctx.currentTime + START_LEAD_SEC;
-    this.scheduler.start(startTime);
-    const activeBpm = this.scheduler.getActiveBpm();
-    this.lastReportedBpm = activeBpm;
-    this.callbacks.onRunningChange(true, activeBpm);
+      if (token !== this.runToken || this.audioCtx !== ctx || !this.masterGain) return;
 
-    // Schedule initial lookahead window immediately
-    this.tickScheduler();
+      const runGain = ctx.createGain();
+      runGain.gain.value = 1;
+      runGain.connect(this.masterGain);
+      this.runGain = runGain;
 
-    this.schedulerTimer = window.setInterval(() => {
-      this.tickScheduler();
-    }, SCHEDULER_INTERVAL_MS);
+      this.scheduledAudio = [];
+      this.visualQueue = [];
+      this.scheduledStopTime = null;
+      this.userBpmVersion = 0;
+      this.running = true;
 
-    this.startVisualLoop();
+      const now = ctx.currentTime;
+      const startTime = now + START_LEAD_SEC;
+      this.scheduler.start(startTime);
+      const activeBpm = this.scheduler.getActiveBpm();
+      this.lastReportedBpm = activeBpm;
+      this.callbacks.onRunningChange(true, activeBpm);
+
+      // Schedule initial lookahead window immediately
+      this.tickScheduler(now);
+
+      this.schedulerTimer = window.setInterval(() => {
+        this.tickScheduler();
+      }, SCHEDULER_INTERVAL_MS);
+
+      this.startVisualLoop();
+    })().finally(() => {
+      if (this.startPromise === promise) {
+        this.startPromise = null;
+      }
+    });
+
+    this.startPromise = promise;
+    return promise;
   }
 
   stop(): void {
+    this.runToken += 1;
+    this.startPromise = null;
+
     if (!this.running && this.schedulerTimer === null && this.rafId === null) {
       return;
     }
+
+    const ctx = this.audioCtx;
+    if (ctx && this.running) {
+      const now = ctx.currentTime;
+      // 1-3: flush due visuals, rewind scheduler, cancel queued clicks & trainer stop
+      this.flushDueVisuals(now, 1e-9);
+      this.scheduler.rewindTo(now);
+      this.cancelQueuedAfter(now, false);
+
+      const fadingGain = this.runGain;
+      this.runGain = null;
+      if (fadingGain) {
+        try {
+          fadingGain.gain.cancelScheduledValues(now);
+          fadingGain.gain.setValueAtTime(fadingGain.gain.value, now);
+          fadingGain.gain.linearRampToValueAtTime(0, now + STOP_FADE_SEC);
+        } catch {
+          // Ignore automation errors
+        }
+
+        for (const entry of this.scheduledAudio) {
+          try {
+            entry.source.stop(now + STOP_FADE_SEC);
+          } catch {
+            // Ignore if already stopped
+          }
+        }
+
+        const record: { gain: GainNode; timerId: number | null } = {
+          gain: fadingGain,
+          timerId: null,
+        };
+        this.fadingGains.add(record);
+        const disconnect = () => {
+          record.timerId = null;
+          this.fadingGains.delete(record);
+          try {
+            fadingGain.disconnect();
+          } catch {
+            // Ignore disconnect errors
+          }
+        };
+        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+          record.timerId = window.setTimeout(disconnect, 20);
+        } else {
+          disconnect();
+        }
+      }
+    }
+
     this.running = false;
     this.scheduledStopTime = null;
+    this.scheduledAudio = [];
     this.visualQueue = [];
     this.lastReportedBpm = null;
     this.userBpmVersion = 0;
@@ -182,20 +336,35 @@ export class MetronomeAudioEngine {
 
   destroy(): void {
     this.stop();
+    for (const record of this.fadingGains) {
+      if (record.timerId !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+        window.clearTimeout(record.timerId);
+      }
+      try {
+        record.gain.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+    }
+    this.fadingGains.clear();
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
       this.masterGain = null;
-      this.noiseBuffer = null;
+      this.samples = null;
+      this.runGain = null;
     }
   }
 
-  private tickScheduler(): void {
+  private tickScheduler(explicitNow?: number): void {
     if (!this.running || !this.audioCtx) return;
 
-    const now = this.audioCtx.currentTime;
+    const now = explicitNow ?? this.audioCtx.currentTime;
+    this.scheduler.pruneHistory(now);
+    this.pruneFinishedAudio(now);
+
     if (this.scheduledStopTime !== null) {
-      if (now >= this.scheduledStopTime) {
+      if (now >= this.scheduledStopTime - 1e-9) {
         this.stop();
       }
       return;
@@ -216,6 +385,45 @@ export class MetronomeAudioEngine {
 
     if (result.stopped) {
       this.scheduledStopTime = result.stopTime ?? now;
+      if (now >= this.scheduledStopTime - 1e-9) {
+        this.stop();
+      }
+    }
+  }
+
+  private pruneFinishedAudio(now: number): void {
+    this.scheduledAudio = this.scheduledAudio.filter(
+      (entry) => entry.startTime + 0.15 >= now
+    );
+  }
+
+  private flushDueVisuals(now: number, leadSec: number): void {
+    let latestDue: { click: ScheduledClick; bpmVersion: number } | null = null;
+    while (this.visualQueue.length > 0) {
+      const head = this.visualQueue[0];
+      if (!head || head.click.time > now + leadSec) {
+        break;
+      }
+      latestDue = this.visualQueue.shift() ?? null;
+    }
+
+    if (latestDue) {
+      const { click, bpmVersion } = latestDue;
+      if (bpmVersion === this.userBpmVersion && this.lastReportedBpm !== click.bpm) {
+        this.lastReportedBpm = click.bpm;
+        this.callbacks.onRunningChange(true, click.bpm);
+      }
+      this.callbacks.onBeat({
+        barNumber: click.barNumber,
+        isCountIn: click.isCountIn,
+        beatIndex: click.beatIndex,
+        beatsInBar: click.beatsInBar,
+        isMutedBar: click.isMutedBar,
+        accent: click.accent,
+        bpm: click.bpm,
+        timeSignature: click.timeSignature,
+        beatUnit: click.beatUnit,
+      });
     }
   }
 
@@ -229,36 +437,9 @@ export class MetronomeAudioEngine {
         return;
       }
       const now = this.audioCtx.currentTime;
+      this.flushDueVisuals(now, VISUAL_LEAD_SEC);
 
-      let latestDue: { click: ScheduledClick; bpmVersion: number } | null = null;
-      while (this.visualQueue.length > 0) {
-        const head = this.visualQueue[0];
-        if (!head || head.click.time > now + 0.004) {
-          break;
-        }
-        latestDue = this.visualQueue.shift() ?? null;
-      }
-
-      if (latestDue) {
-        const { click, bpmVersion } = latestDue;
-        if (bpmVersion === this.userBpmVersion && this.lastReportedBpm !== click.bpm) {
-          this.lastReportedBpm = click.bpm;
-          this.callbacks.onRunningChange(true, click.bpm);
-        }
-        this.callbacks.onBeat({
-          barNumber: click.barNumber,
-          isCountIn: click.isCountIn,
-          beatIndex: click.beatIndex,
-          beatsInBar: click.beatsInBar,
-          isMutedBar: click.isMutedBar,
-          accent: click.accent,
-          bpm: click.bpm,
-          timeSignature: click.timeSignature,
-          beatUnit: click.beatUnit,
-        });
-      }
-
-      if (this.scheduledStopTime !== null && now >= this.scheduledStopTime) {
+      if (this.scheduledStopTime !== null && now >= this.scheduledStopTime - 1e-9) {
         this.stop();
         return;
       }
@@ -274,185 +455,60 @@ export class MetronomeAudioEngine {
     accentSound: AccentSoundId
   ): void {
     const ctx = this.audioCtx;
-    const dest = this.masterGain;
-    if (!ctx || !dest) return;
+    const dest = this.runGain;
+    const samples = this.samples;
+    if (!ctx || !dest || !samples) return;
 
-    const t = Math.max(ctx.currentTime, click.time);
+    // Don't double-play a click that was within the 5 ms commit guard during a rewind
+    const alreadyCommitted = this.scheduledAudio.some(
+      (entry) => Math.abs(entry.clickTime - click.time) <= 1e-6
+    );
+    if (alreadyCommitted) return;
+
+    const rawTime = Math.max(ctx.currentTime, click.time);
+    const alignedTime = Math.round(rawTime * ctx.sampleRate) / ctx.sampleRate;
     const isSub = click.isSubdivision;
     const isAccent = !isSub && click.accent === 'accent';
 
-    if (isAccent) {
-      this.triggerAccentSound(ctx, dest, t, accentSound);
+    const buffer = isAccent ? samples.accents[accentSound] : samples.clicks[clickSound];
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    let gainNode: GainNode | null = null;
+    if (isSub) {
+      gainNode = ctx.createGain();
+      gainNode.gain.value = SUBTICK_GAIN_RATIO;
+      src.connect(gainNode);
+      gainNode.connect(dest);
     } else {
-      this.triggerClickSound(ctx, dest, t, clickSound, isSub ? 0.5 : 0.85, isSub ? 1.18 : 1.0);
-    }
-  }
-
-  private triggerClickSound(
-    ctx: AudioContext,
-    dest: AudioNode,
-    time: number,
-    sound: ClickSoundId,
-    gainLevel: number,
-    pitchMul: number
-  ): void {
-    if (sound === 'woodblock') {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(840 * pitchMul, time);
-      osc.frequency.exponentialRampToValueAtTime(600 * pitchMul, time + 0.03);
-
-      gain.gain.setValueAtTime(0.0001, time);
-      gain.gain.linearRampToValueAtTime(gainLevel, time + 0.002);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.036);
-
-      osc.connect(gain);
-      gain.connect(dest);
-      osc.start(time);
-      osc.stop(time + 0.04);
-      return;
+      src.connect(dest);
     }
 
-    if (sound === 'click') {
-      // Crisp filtered transient + short high sine
-      if (this.noiseBuffer) {
-        const src = ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(2200 * pitchMul, time);
-        filter.Q.setValueAtTime(2.5, time);
-
-        const nGain = ctx.createGain();
-        nGain.gain.setValueAtTime(gainLevel * 0.9, time);
-        nGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.016);
-
-        src.connect(filter);
-        filter.connect(nGain);
-        nGain.connect(dest);
-        src.start(time);
-        src.stop(time + 0.02);
+    const entry: ScheduledAudioClick = {
+      clickTime: click.time,
+      startTime: alignedTime,
+      source: src,
+      gainNode,
+    };
+    this.scheduledAudio.push(entry);
+    src.onended = () => {
+      const idx = this.scheduledAudio.indexOf(entry);
+      if (idx !== -1) {
+        this.scheduledAudio.splice(idx, 1);
       }
-
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(1450 * pitchMul, time);
-      gain.gain.setValueAtTime(gainLevel * 0.6, time);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.018);
-
-      osc.connect(gain);
-      gain.connect(dest);
-      osc.start(time);
-      osc.stop(time + 0.022);
-      return;
-    }
-
-    // 'beep'
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880 * pitchMul, time);
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(gainLevel * 0.75, time + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.04);
-
-    osc.connect(gain);
-    gain.connect(dest);
-    osc.start(time);
-    osc.stop(time + 0.045);
-  }
-
-  private triggerAccentSound(
-    ctx: AudioContext,
-    dest: AudioNode,
-    time: number,
-    sound: AccentSoundId
-  ): void {
-    if (sound === 'high-woodblock') {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(1280, time);
-      osc.frequency.exponentialRampToValueAtTime(940, time + 0.032);
-
-      gain.gain.setValueAtTime(0.0001, time);
-      gain.gain.linearRampToValueAtTime(1.0, time + 0.002);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.042);
-
-      osc.connect(gain);
-      gain.connect(dest);
-      osc.start(time);
-      osc.stop(time + 0.046);
-      return;
-    }
-
-    if (sound === 'bell') {
-      const freqs = [1760, 2640];
-      for (let i = 0; i < freqs.length; i += 1) {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freqs[i] ?? 1760, time);
-        gain.gain.setValueAtTime(0.0001, time);
-        gain.gain.linearRampToValueAtTime(i === 0 ? 0.75 : 0.35, time + 0.002);
-        gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.075);
-
-        osc.connect(gain);
-        gain.connect(dest);
-        osc.start(time);
-        osc.stop(time + 0.08);
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore
       }
-      return;
-    }
-
-    if (sound === 'rim') {
-      if (this.noiseBuffer) {
-        const src = ctx.createBufferSource();
-        src.buffer = this.noiseBuffer;
-        const filter = ctx.createBiquadFilter();
-        filter.type = 'highpass';
-        filter.frequency.setValueAtTime(1800, time);
-
-        const nGain = ctx.createGain();
-        nGain.gain.setValueAtTime(0.95, time);
-        nGain.gain.exponentialRampToValueAtTime(0.0001, time + 0.022);
-
-        src.connect(filter);
-        filter.connect(nGain);
-        nGain.connect(dest);
-        src.start(time);
-        src.stop(time + 0.025);
+      if (gainNode) {
+        try {
+          gainNode.disconnect();
+        } catch {
+          // Ignore
+        }
       }
-
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(1850, time);
-      osc.frequency.exponentialRampToValueAtTime(1200, time + 0.02);
-      gain.gain.setValueAtTime(0.85, time);
-      gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.024);
-
-      osc.connect(gain);
-      gain.connect(dest);
-      osc.start(time);
-      osc.stop(time + 0.028);
-      return;
-    }
-
-    // 'high-beep'
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(1320, time);
-    gain.gain.setValueAtTime(0.0001, time);
-    gain.gain.linearRampToValueAtTime(0.9, time + 0.003);
-    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.045);
-
-    osc.connect(gain);
-    gain.connect(dest);
-    osc.start(time);
-    osc.stop(time + 0.05);
+    };
+    src.start(alignedTime);
   }
 }

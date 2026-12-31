@@ -253,6 +253,66 @@ interface PendingSignatureChange {
   accents: BeatAccent[];
 }
 
+interface CurrentBeatState {
+  epochStartTime: number;
+  epochBpm: number;
+  beatEpochIndex: number;
+  barNumber: number;
+  mainBarIndex: number;
+  isCountIn: boolean;
+  beatIndex: number;
+  beatsInBar: number;
+  timeSignature: TimeSignature;
+  beatUnit: MetronomeBeatUnit;
+  lastOffset: number;
+}
+
+interface SchedulerSnapshot {
+  time: number;
+  config: MetronomeConfig;
+  running: boolean;
+  epochStartTime: number;
+  epochBpm: number;
+  beatsSinceEpoch: number;
+  countInRemainingBars: number;
+  mainBarIndex: number;
+  beatInBar: number;
+  trainerBarsInStep: number;
+  pendingTrainerTransition: boolean;
+  pendingBpm: number | null;
+  pendingSignature: PendingSignatureChange | null;
+  currentBeat: CurrentBeatState | null;
+}
+
+function cloneMetronomeConfig(config: MetronomeConfig): MetronomeConfig {
+  return {
+    ...config,
+    timeSignature: { ...config.timeSignature },
+    accents: [...config.accents],
+    speedTrainer: { ...config.speedTrainer },
+    mutedBars: { ...config.mutedBars },
+  };
+}
+
+function clonePendingSignature(
+  pending: PendingSignatureChange | null
+): PendingSignatureChange | null {
+  if (!pending) return null;
+  return {
+    timeSignature: { ...pending.timeSignature },
+    beatUnit: pending.beatUnit,
+    accents: [...pending.accents],
+  };
+}
+
+function cloneCurrentBeat(beat: CurrentBeatState | null): CurrentBeatState | null {
+  if (!beat) return null;
+  return {
+    ...beat,
+    timeSignature: { ...beat.timeSignature },
+  };
+}
+
 /**
  * Deterministic, drift-free metronome click scheduler.
  *
@@ -280,6 +340,8 @@ export class MetronomeScheduler {
 
   private pendingBpm: number | null = null;
   private pendingSignature: PendingSignatureChange | null = null;
+  private currentBeat: CurrentBeatState | null = null;
+  private history: SchedulerSnapshot[] = [];
 
   constructor(initialConfig?: MetronomeConfig) {
     this.config = normalizeMetronomeConfig(initialConfig ?? createDefaultMetronomeConfig());
@@ -290,13 +352,7 @@ export class MetronomeScheduler {
   }
 
   getConfig(): MetronomeConfig {
-    return {
-      ...this.config,
-      timeSignature: { ...this.config.timeSignature },
-      accents: [...this.config.accents],
-      speedTrainer: { ...this.config.speedTrainer },
-      mutedBars: { ...this.config.mutedBars },
-    };
+    return cloneMetronomeConfig(this.config);
   }
 
   getActiveBpm(): number {
@@ -323,6 +379,64 @@ export class MetronomeScheduler {
 
     this.pendingBpm = null;
     this.pendingSignature = null;
+    this.currentBeat = null;
+    this.history = [];
+  }
+
+  private pushHistory(eventTime: number): void {
+    this.history.push({
+      time: eventTime,
+      config: cloneMetronomeConfig(this.config),
+      running: this.running,
+      epochStartTime: this.epochStartTime,
+      epochBpm: this.epochBpm,
+      beatsSinceEpoch: this.beatsSinceEpoch,
+      countInRemainingBars: this.countInRemainingBars,
+      mainBarIndex: this.mainBarIndex,
+      beatInBar: this.beatInBar,
+      trainerBarsInStep: this.trainerBarsInStep,
+      pendingTrainerTransition: this.pendingTrainerTransition,
+      pendingBpm: this.pendingBpm,
+      pendingSignature: clonePendingSignature(this.pendingSignature),
+      currentBeat: cloneCurrentBeat(this.currentBeat),
+    });
+  }
+
+  /**
+   * Restores the scheduler to the state immediately before the first emitted click
+   * or trainer stop later than `time`, and drops history that has already sounded.
+   */
+  rewindTo(time: number): void {
+    const idx = this.history.findIndex((entry) => entry.time > time + 1e-9);
+    if (idx !== -1) {
+      const snap = this.history[idx]!;
+      this.config = cloneMetronomeConfig(snap.config);
+      this.running = snap.running;
+      this.epochStartTime = snap.epochStartTime;
+      this.epochBpm = snap.epochBpm;
+      this.beatsSinceEpoch = snap.beatsSinceEpoch;
+      this.countInRemainingBars = snap.countInRemainingBars;
+      this.mainBarIndex = snap.mainBarIndex;
+      this.beatInBar = snap.beatInBar;
+      this.trainerBarsInStep = snap.trainerBarsInStep;
+      this.pendingTrainerTransition = snap.pendingTrainerTransition;
+      this.pendingBpm = snap.pendingBpm;
+      this.pendingSignature = clonePendingSignature(snap.pendingSignature);
+      this.currentBeat = cloneCurrentBeat(snap.currentBeat);
+    }
+    this.history = [];
+  }
+
+  /**
+   * Drops history entries at or before `time` that have already sounded.
+   */
+  pruneHistory(time: number): void {
+    const idx = this.history.findIndex((entry) => entry.time > time + 1e-9);
+    if (idx === -1) {
+      this.history = [];
+    } else if (idx > 0) {
+      this.history = this.history.slice(idx);
+    }
   }
 
   private commitPendingChanges(): void {
@@ -345,6 +459,8 @@ export class MetronomeScheduler {
     this.running = false;
     this.commitPendingChanges();
     this.pendingTrainerTransition = false;
+    this.currentBeat = null;
+    this.history = [];
   }
 
   /**
@@ -481,7 +597,7 @@ export class MetronomeScheduler {
   }
 
   /**
-   * Schedules all clicks whose beat start time is <= horizonTime.
+   * Schedules every click whose time is <= horizonTime, one click at a time.
    */
   advanceUntil(horizonTime: number): AdvanceResult {
     const clicks: ScheduledClick[] = [];
@@ -490,10 +606,56 @@ export class MetronomeScheduler {
     }
 
     while (this.running) {
+      // Emit any remaining subdivision click in the current beat up to horizonTime
+      if (this.currentBeat) {
+        const offsets = getSubdivisionOffsets(this.config.subdivision);
+        let nextSubIndex = -1;
+        for (let s = 0; s < offsets.length; s += 1) {
+          if ((offsets[s] ?? 0) > this.currentBeat.lastOffset + 1e-9) {
+            nextSubIndex = s;
+            break;
+          }
+        }
+        if (nextSubIndex !== -1) {
+          const offset = offsets[nextSubIndex]!;
+          const clickTime =
+            this.currentBeat.epochStartTime +
+            ((this.currentBeat.beatEpochIndex + offset) * 60) / this.currentBeat.epochBpm;
+          if (clickTime > horizonTime + 1e-9) {
+            break;
+          }
+          this.pushHistory(clickTime);
+          const isMutedBar =
+            !this.currentBeat.isCountIn &&
+            isBarMuted(this.currentBeat.mainBarIndex, this.config.mutedBars);
+          const accent: BeatAccent =
+            this.config.accents[this.currentBeat.beatIndex] ?? 'normal';
+          this.currentBeat = { ...this.currentBeat, lastOffset: offset };
+          clicks.push({
+            time: clickTime,
+            barNumber: this.currentBeat.barNumber,
+            isCountIn: this.currentBeat.isCountIn,
+            beatIndex: this.currentBeat.beatIndex,
+            beatsInBar: this.currentBeat.beatsInBar,
+            subdivisionIndex: nextSubIndex,
+            isSubdivision: true,
+            accent,
+            audible: !isMutedBar && accent !== 'silent',
+            isMutedBar,
+            bpm: this.currentBeat.epochBpm,
+            timeSignature: { ...this.currentBeat.timeSignature },
+            beatUnit: this.currentBeat.beatUnit,
+          });
+          continue;
+        }
+      }
+
       const beatTime = this.getNextBeatTime();
       if (beatTime > horizonTime + 1e-9) {
         break;
       }
+
+      this.pushHistory(beatTime);
 
       // Bar-boundary transitions (signature change & speed trainer step/stop)
       if (this.beatInBar === 0) {
@@ -506,6 +668,7 @@ export class MetronomeScheduler {
             if (currentBpm === targetBpm) {
               if (trainer.endBehavior === 'stop') {
                 this.running = false;
+                this.currentBeat = null;
                 this.commitPendingChanges();
                 return { clicks, stopped: true, stopTime: beatTime };
               }
@@ -543,30 +706,38 @@ export class MetronomeScheduler {
       const beatsInBar = getEffectiveBeatsPerBar(this.config.timeSignature, this.config.beatUnit);
       const isMutedBar = !isCountIn && isBarMuted(this.mainBarIndex, this.config.mutedBars);
       const accent: BeatAccent = this.config.accents[this.beatInBar] ?? 'normal';
-      const offsets = getSubdivisionOffsets(this.config.subdivision);
 
-      for (let s = 0; s < offsets.length; s += 1) {
-        const offset = offsets[s] ?? 0;
-        const clickTime =
-          this.epochStartTime + ((this.beatsSinceEpoch + offset) * 60) / this.epochBpm;
-        clicks.push({
-          time: clickTime,
-          barNumber,
-          isCountIn,
-          beatIndex: this.beatInBar,
-          beatsInBar,
-          subdivisionIndex: s,
-          isSubdivision: s > 0,
-          accent,
-          audible: !isMutedBar && accent !== 'silent',
-          isMutedBar,
-          bpm: this.epochBpm,
-          timeSignature: { ...this.config.timeSignature },
-          beatUnit: this.config.beatUnit,
-        });
-      }
+      clicks.push({
+        time: beatTime,
+        barNumber,
+        isCountIn,
+        beatIndex: this.beatInBar,
+        beatsInBar,
+        subdivisionIndex: 0,
+        isSubdivision: false,
+        accent,
+        audible: !isMutedBar && accent !== 'silent',
+        isMutedBar,
+        bpm: this.epochBpm,
+        timeSignature: { ...this.config.timeSignature },
+        beatUnit: this.config.beatUnit,
+      });
 
-      // Advance beat & bar indices
+      this.currentBeat = {
+        epochStartTime: this.epochStartTime,
+        epochBpm: this.epochBpm,
+        beatEpochIndex: this.beatsSinceEpoch,
+        barNumber,
+        mainBarIndex: this.mainBarIndex,
+        isCountIn,
+        beatIndex: this.beatInBar,
+        beatsInBar,
+        timeSignature: { ...this.config.timeSignature },
+        beatUnit: this.config.beatUnit,
+        lastOffset: 0,
+      };
+
+      // Advance beat & bar indices for the next beat
       this.beatsSinceEpoch += 1;
       this.beatInBar += 1;
       if (this.beatInBar >= beatsInBar) {

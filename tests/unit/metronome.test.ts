@@ -564,7 +564,7 @@ describe('Metronome redesign helpers, 24-beat support, trainer restart, and swin
       sched.start(start);
 
       const allClicks = [];
-      const endTime = start + (beatsToTest - 0.5) * beatSec;
+      const endTime = start + beatsToTest * beatSec;
       for (let t = start; t <= endTime; t += Math.max(0.025, beatSec / 4)) {
         allClicks.push(...sched.advanceUntil(t + 0.15).clicks);
       }
@@ -738,5 +738,173 @@ describe('Metronome redesign helpers, 24-beat support, trainer restart, and swin
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Phase 7: MetronomeScheduler click-by-click emission and rewindTo', () => {
+  it('emits clicks one at a time up to horizon and matches one long call when split', () => {
+    const config = {
+      ...createDefaultMetronomeConfig(),
+      bpm: 60, // 1.0s per beat -> subticks at 0, 0.25, 0.5, 0.75
+      timeSignature: { beats: 4, unit: 4 as const },
+      subdivision: '4' as const,
+      countInBars: 1,
+    };
+
+    const single = new MetronomeScheduler(config);
+    single.start(0);
+    const allAtOnce = single.advanceUntil(6.6);
+
+    const split = new MetronomeScheduler(config);
+    split.start(0);
+    const pieceByPiece = [];
+    // First call at 0.15 should emit ONLY the downbeat at t=0, not the subtick at 0.25
+    const first = split.advanceUntil(0.15);
+    expect(first.clicks).toHaveLength(1);
+    expect(first.clicks[0]?.time).toBe(0);
+    pieceByPiece.push(...first.clicks);
+
+    for (let h = 0.2; h <= 6.6 + 1e-9; h += 0.1) {
+      pieceByPiece.push(...split.advanceUntil(h).clicks);
+    }
+    expect(pieceByPiece).toEqual(allAtOnce.clicks);
+  });
+
+  it('rewinds and replays identically across bar lines, count-in, muted bars, trainer step, trainer stop, and pending signature', () => {
+    const makeScheduler = () =>
+      new MetronomeScheduler({
+        ...createDefaultMetronomeConfig(),
+        bpm: 60,
+        timeSignature: { beats: 2, unit: 4 },
+        accents: ['accent', 'normal'],
+        subdivision: '2',
+        countInBars: 1,
+        mutedBars: { enabled: true, playBars: 1, muteBars: 1 },
+        speedTrainer: {
+          enabled: true,
+          startBpm: 60,
+          endBpm: 120,
+          stepBpm: 60,
+          barsPerStep: 1,
+          endBehavior: 'stop',
+        },
+      });
+
+    // Reference run without rewind, with a pending signature queued during bar 1
+    const ref = makeScheduler();
+    ref.start(0);
+    const refClicks = [];
+    refClicks.push(...ref.advanceUntil(2.2).clicks); // into bar 1
+    ref.setTimeSignature({ beats: 3, unit: 4 }, 'bottom');
+    const refEnd = ref.advanceUntil(20);
+    refClicks.push(...refEnd.clicks);
+    expect(refEnd.stopped).toBe(true);
+
+    // Rewind run: advance ahead, rewind to multiple checkpoints (count-in, bar line, muted bar,
+    // trainer step, pending signature, and after trainer stop) and replay
+    const testSched = makeScheduler();
+    testSched.start(0);
+    const out = [];
+
+    // Emit into count-in + bar 1, then rewind to mid count-in (t=1.2)
+    testSched.advanceUntil(2.6);
+    testSched.rewindTo(1.2);
+    // Keep only clicks <= 1.2 from initial run by re-running cleanly:
+    const clean = makeScheduler();
+    clean.start(0);
+    const initial = clean.advanceUntil(1.2);
+    out.push(...initial.clicks);
+
+    // Advance from 1.2 to 2.2 on testSched
+    const seg1 = testSched.advanceUntil(2.2);
+    out.push(...seg1.clicks);
+    // Queue pending signature at t=2.2
+    testSched.setTimeSignature({ beats: 3, unit: 4 }, 'bottom');
+    // Advance all the way to trainer stop (around t=5.5)
+    const toStop = testSched.advanceUntil(20);
+    expect(toStop.stopped).toBe(true);
+    expect(testSched.isRunning()).toBe(false);
+
+    // Rewind back before the trainer stop & before bar 2 (t=3.6)
+    testSched.rewindTo(3.6);
+    expect(testSched.isRunning()).toBe(true);
+    out.push(...toStop.clicks.filter((c) => c.time <= 3.6 + 1e-9));
+
+    // Replay from 3.6 to end
+    const replayed = testSched.advanceUntil(20);
+    expect(replayed.stopped).toBe(true);
+    expect(replayed.stopTime).toBeCloseTo(refEnd.stopTime!, 9);
+    out.push(...replayed.clicks);
+
+    expect(out).toEqual(refClicks);
+  });
+
+  it('has no drift, gaps, or repeats over 10 minutes with a rewind every 25 ms', () => {
+    const bpm = 120;
+    const scheduler = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm,
+      subdivision: '2',
+    });
+    const startTime = 1.0;
+    const durationSec = 600;
+    scheduler.start(startTime);
+
+    const played: { time: number; isSubdivision: boolean }[] = [];
+    let queued: { time: number; isSubdivision: boolean }[] = [];
+    // Every 25 ms: flush clicks that sounded by `now`, cancel queued clicks after `now`,
+    // rewind to `now`, and re-queue up to `now + 0.15`.
+    const totalSteps = Math.round(durationSec / 0.025);
+    for (let step = 0; step <= totalSteps; step += 1) {
+      const now = startTime + step * 0.025;
+      for (const click of queued) {
+        if (click.time <= now + 1e-9) {
+          played.push(click);
+        }
+      }
+      queued = [];
+      scheduler.rewindTo(now);
+      const res = scheduler.advanceUntil(now + 0.15);
+      for (const click of res.clicks) {
+        if (click.time <= now + 1e-9) {
+          played.push({ time: click.time, isSubdivision: click.isSubdivision });
+        } else {
+          queued.push({ time: click.time, isSubdivision: click.isSubdivision });
+        }
+      }
+    }
+
+    // 120 BPM with 2 subdivisions = 4 clicks/sec => 2401 clicks in [1.0, 601.0]
+    expect(played.length).toBe(2401);
+    for (let i = 0; i < played.length; i += 1) {
+      const ideal = startTime + i * 0.25;
+      expect(Math.abs(played[i]!.time - ideal)).toBeLessThan(1e-9);
+      expect(played[i]!.isSubdivision).toBe(i % 2 === 1);
+    }
+  });
+
+  it('applies a subdivision change partway through a beat only to offsets still to come', () => {
+    const sched = new MetronomeScheduler({
+      ...createDefaultMetronomeConfig(),
+      bpm: 60, // 1.0s per beat
+      subdivision: 'none',
+    });
+    sched.start(0);
+
+    // Emit downbeat at t=0
+    const first = sched.advanceUntil(0.15);
+    expect(first.clicks.map((c) => c.time)).toEqual([0]);
+
+    // Switch to 4 subdivisions (0, 0.25, 0.5, 0.75) at t=0.1 -> should emit 0.25, 0.5, 0.75
+    sched.rewindTo(0.1);
+    sched.updateOptions({ subdivision: '4' });
+    const mid = sched.advanceUntil(0.55);
+    expect(mid.clicks.map((c) => c.time)).toEqual([0.25, 0.5]);
+
+    // Switch to triplets (0, 1/3, 2/3) at t=0.55 (lastOffset=0.5) -> only 2/3 is still to come
+    sched.rewindTo(0.55);
+    sched.updateOptions({ subdivision: '3' });
+    const rest = sched.advanceUntil(1.05);
+    expect(rest.clicks.map((c) => Number(c.time.toFixed(4)))).toEqual([0.6667, 1]);
   });
 });
