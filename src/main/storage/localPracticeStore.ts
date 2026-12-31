@@ -46,6 +46,19 @@ function makeCorruptSuffix(): string {
   return `${stamp}-${suffix}`;
 }
 
+class CorruptRecoveryError extends Error {
+  constructor(
+    readonly filePath: string,
+    cause?: unknown
+  ) {
+    super(
+      `The recovery file (${path.basename(filePath)}) is damaged and could not be read.`,
+      cause !== undefined ? { cause } : undefined
+    );
+    this.name = 'CorruptRecoveryError';
+  }
+}
+
 export class LocalPracticeStore {
   private readonly userDataDir: string;
   private readonly legacyRecoveryPath: string;
@@ -72,6 +85,13 @@ export class LocalPracticeStore {
     ];
   }
 
+  private async renameCorruptRecoveryFile(filePath: string): Promise<string> {
+    const stem = path.basename(filePath, '.json');
+    const backupPath = path.join(this.userDataDir, `${stem}.corrupt-${makeCorruptSuffix()}.json`);
+    await fs.rename(filePath, backupPath);
+    return backupPath;
+  }
+
   private async readRecoveryFile(filePath: string): Promise<RecoverySnapshot | null> {
     let raw: string;
     try {
@@ -88,17 +108,12 @@ export class LocalPracticeStore {
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      throw new Error(
-        `The recovery file (${path.basename(filePath)}) is damaged and could not be read.`,
-        { cause: err }
-      );
+      throw new CorruptRecoveryError(filePath, err);
     }
 
     const res = RecoverySnapshotSchema.safeParse(parsed);
     if (!res.success) {
-      throw new Error(
-        `The recovery file (${path.basename(filePath)}) is damaged and could not be read.`
-      );
+      throw new CorruptRecoveryError(filePath);
     }
     return res.data;
   }
@@ -110,6 +125,9 @@ export class LocalPracticeStore {
         const snapshot = await this.readRecoveryFile(filePath);
         if (snapshot && belongsToLibrary(snapshot, library)) return snapshot;
       } catch (err) {
+        if (err instanceof CorruptRecoveryError) {
+          await this.renameCorruptRecoveryFile(err.filePath).catch(() => {});
+        }
         if (firstError === null) firstError = err;
       }
     }
