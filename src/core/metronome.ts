@@ -658,7 +658,7 @@ export class MetronomeScheduler {
       this.pushHistory(beatTime);
 
       // Bar-boundary transitions (signature change & speed trainer step/stop)
-      if (this.beatInBar === 0) {
+      if (this.beatInBar === 0 && this.currentBeat !== null) {
         if (this.pendingTrainerTransition) {
           this.pendingTrainerTransition = false;
           const trainer = this.config.speedTrainer;
