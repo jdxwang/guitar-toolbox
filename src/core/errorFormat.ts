@@ -6,10 +6,10 @@ export function formatUserError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   if (!raw.trim()) return fallback;
 
-  // Strip Electron's "Error invoking remote method 'channel': Error: " wrapper
+  // Strip Electron's "Error invoking remote method 'channel': Error: " wrapper and error class prefixes
   const cleaned = raw
     .replace(/^Error invoking remote method '[^']+':\s*/i, '')
-    .replace(/^Error:\s*/i, '')
+    .replace(/^(?:[A-Z][A-Za-z0-9_]*)?Error:\s*/, '')
     .trim();
 
   if (!cleaned) return fallback;

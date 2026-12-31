@@ -485,7 +485,7 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
       await onDeleteRecord(id);
       setConfirmDeleteId(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not delete practice record.');
+      setError(formatUserError(err, 'Could not delete practice record.'));
     } finally {
       setSaving(false);
     }

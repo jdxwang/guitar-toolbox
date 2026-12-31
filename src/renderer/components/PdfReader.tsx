@@ -412,7 +412,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const songId = song.id;
     const snapshot = viewState;
     const timer = setTimeout(() => {
-      void window.guitarToolbox.saveSongViewState(songId, snapshot);
+      void window.guitarToolbox.saveSongViewState(songId, snapshot).catch(() => {});
     }, 200);
     return () => {
       clearTimeout(timer);
@@ -518,7 +518,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   useEffect(() => () => clearPendingScroll(), [clearPendingScroll]);
 
-  // Issue 4: Reset scroll sync state when pdfDoc unmounts (error / Retry / doc change)
+  // Reset scroll sync state when pdfDoc unmounts (error / Retry / doc change)
   useEffect(() => {
     if (!pdfDoc) {
       initialFitWidthSyncedRef.current = false;
@@ -527,7 +527,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   }, [pdfDoc]);
 
-  // Issue 2: Release pending scroll lock on PDF load failure
+  // Release pending scroll lock on PDF load failure
   useEffect(() => {
     if (loadError) {
       clearPendingScroll();
@@ -578,7 +578,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const pending = pendingScrollPageRef.current;
         if (pending && pending.page === songPage) {
           scrollToFitWidthPage(pending.page, pending.relativeOffset);
-          // Issue 2: Only start the release timer once defaultPageDims is known AND the target slot has rendered
+          // Only start the release timer once defaultPageDims is known AND the target slot has rendered
           if (defaultPageDimsRef.current !== null && renderedSlotsRef.current.has(songPage)) {
             schedulePendingScrollRelease();
           }
@@ -606,7 +606,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
 
     if (layoutChanged) {
-      // Issue 3: Realign to current page (preserving relative offset) when zoom or width changes
+      // Realign to current page (preserving relative offset) when zoom or width changes
       renderedSlotsRef.current.clear();
       const target = pendingScrollPageRef.current ?? {
         page: viewState.page,
