@@ -100,15 +100,26 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
       </button>
 
       <div className="metronome-bpm-group" role="group" aria-label="Tempo">
-        <button
-          type="button"
-          className="btn btn-icon metronome-step"
-          onClick={() => onStepBpm(-1)}
-          aria-label="Decrease tempo"
-          title="Decrease tempo (Down, Shift+Down for -5)"
-        >
-          −
-        </button>
+        <div className="metronome-step-stack">
+          <button
+            type="button"
+            className="btn btn-icon metronome-step"
+            onClick={() => onStepBpm(-1)}
+            aria-label="−1 BPM"
+            title="Decrease tempo by 1 (Down)"
+          >
+            −1
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon metronome-step"
+            onClick={() => onStepBpm(-5)}
+            aria-label="−5 BPM"
+            title="Decrease tempo by 5 (Shift+Down)"
+          >
+            −5
+          </button>
+        </div>
         <div className="metronome-bpm-readout">
           <NumericInput
             className="input metronome-bpm-input"
@@ -122,15 +133,26 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
           />
           <span className="metronome-bpm-unit">BPM</span>
         </div>
-        <button
-          type="button"
-          className="btn btn-icon metronome-step"
-          onClick={() => onStepBpm(1)}
-          aria-label="Increase tempo"
-          title="Increase tempo (Up, Shift+Up for +5)"
-        >
-          +
-        </button>
+        <div className="metronome-step-stack">
+          <button
+            type="button"
+            className="btn btn-icon metronome-step"
+            onClick={() => onStepBpm(1)}
+            aria-label="+1 BPM"
+            title="Increase tempo by 1 (Up)"
+          >
+            +1
+          </button>
+          <button
+            type="button"
+            className="btn btn-icon metronome-step"
+            onClick={() => onStepBpm(5)}
+            aria-label="+5 BPM"
+            title="Increase tempo by 5 (Shift+Up)"
+          >
+            +5
+          </button>
+        </div>
       </div>
 
       <button
