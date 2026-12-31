@@ -44,7 +44,9 @@ describe('Read-only PDF import and window bounds visibility', () => {
       if (imported.status !== 'imported') throw new Error('expected imported');
       expect(imported.document.pageCount).toBe(3);
 
-      const storedBytes = await store.readDocumentPdfBytes(imported.document.id);
+      const storedBytes = await fs.readFile(
+        path.join(libraryDir, imported.document.storedRelativePath)
+      );
       expect(storedBytes.byteLength).toBeGreaterThan(0);
     } finally {
       await fs.chmod(pdfPath, 0o644).catch(() => {});
@@ -127,5 +129,18 @@ describe('Read-only PDF import and window bounds visibility', () => {
         'Fallback'
       )
     ).toMatch(/can't reach the library folder/i);
+
+    expect(
+      formatUserError(
+        new Error(
+          "Error invoking remote method 'practice:saveRecords': PracticeRecordConflictError: This practice was already saved with different details."
+        ),
+        'Fallback'
+      )
+    ).toBe('This practice was already saved with different details.');
+
+    expect(
+      formatUserError(new Error('Song: Blackbird could not be updated.'), 'Fallback')
+    ).toBe('Song: Blackbird could not be updated.');
   });
 });

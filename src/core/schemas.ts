@@ -30,7 +30,6 @@ export const BackupMarkerSchema = z.object({
   createdAt: z.string().datetime(),
   complete: z.boolean().default(true),
 });
-export type BackupMarker = z.infer<typeof BackupMarkerSchema>;
 
 export const CustomTuningSchema = z.object({
   id: SafeIdSchema,
@@ -123,13 +122,11 @@ export const PdfAttachmentSchema = z
   .refine((att) => att.endPage >= att.startPage, {
     message: 'endPage must be greater than or equal to startPage',
   });
-export type PdfAttachment = z.infer<typeof PdfAttachmentSchema>;
 
 export const SongKeySchema = z.object({
   tonic: z.string().min(1),
   scaleId: z.string().min(1),
 });
-export type SongKey = z.infer<typeof SongKeySchema>;
 
 export const SectionSchema = z.object({
   id: SafeIdSchema,

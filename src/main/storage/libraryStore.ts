@@ -66,7 +66,6 @@ import {
   isLibraryPathError,
   openLibraryFileAppend,
   openLibraryFileReadOnly,
-  readLibraryFileBytes,
   readLibraryFileText,
   resolveLibraryPath,
 } from './libraryPath';
@@ -132,10 +131,6 @@ export class LibraryStore {
 
   getState(): LibraryState | null {
     return this.state;
-  }
-
-  isLockLost(): boolean {
-    return this.readOnlyKind === 'lock_lost';
   }
 
   async open(libraryPath: string, options?: OpenOptions): Promise<OpenLibraryResult> {
@@ -1033,19 +1028,6 @@ export class LibraryStore {
     const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${safeId}.json`]);
     await fs.unlink(songPath);
     state.songs = state.songs.filter((s) => s.id !== safeId);
-  }
-
-  async readDocumentPdfBytes(documentId: string): Promise<Uint8Array> {
-    const { libraryPath, storedRelativePath } = this.requireDocumentRecord(documentId);
-    try {
-      return await readLibraryFileBytes(libraryPath, storedRelativePath);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        throw new Error('PDF_MISSING: The PDF file is missing from the library.', { cause: err });
-      }
-      throw err;
-    }
   }
 
   async getDocumentPdfInfo(documentId: string): Promise<{ fileSize: number }> {
@@ -1953,15 +1935,6 @@ async function listBackupRelativeFiles(
     }
   }
   return files;
-}
-
-export async function runDailyBackup(
-  libraryPath: string,
-  now = new Date(),
-  expectedLibraryId?: string
-): Promise<boolean> {
-  const result = await runDailyBackupWithReport(libraryPath, now, expectedLibraryId);
-  return result.status === 'created' || result.status === 'incomplete';
 }
 
 function deriveHistorySummaries(mergedRecords: readonly PracticeRecord[]): {
