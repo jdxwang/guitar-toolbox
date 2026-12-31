@@ -338,3 +338,72 @@ test('Dragging the sidebar in Fit Width view bounds PDF renders and sizes the fi
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Choosing a view before the saved view state arrives keeps the choice and the saved page', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-pdf-early-view-'));
+  const pdfPath = path.join(tmpRoot, 'Song.pdf');
+  await createSongbookPdf(pdfPath, 6);
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByLabel('Or enter a library folder path').fill(path.join(tmpRoot, 'Library'));
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await api.createSong({
+        title: 'Early View Song',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 6 },
+        ],
+        capo: 0,
+        sections: [],
+        notes: '',
+      });
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+
+    // Hold the saved view state back until the view has been changed
+    await app.evaluate(({ ipcMain }) => {
+      const g = globalThis as unknown as { releaseViewState: () => void };
+      const released = new Promise<void>((resolve) => {
+        g.releaseViewState = resolve;
+      });
+      ipcMain.removeHandler('song:getViewState');
+      ipcMain.handle('song:getViewState', async () => {
+        await released;
+        return { page: 3, zoom: 1, viewMode: 'single', zoomMode: 'fit-page' };
+      });
+    });
+
+    await page.getByTestId('song-list').getByText('Early View Song').click();
+    await page.getByRole('button', { name: 'Scroll', exact: true }).click();
+    await app.evaluate(() =>
+      (globalThis as unknown as { releaseViewState: () => void }).releaseViewState()
+    );
+
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 6');
+    await expect(page.getByTestId('pdf-fitwidth-stack').locator('.pdf-fitwidth-page')).toHaveCount(
+      6
+    );
+    await expect(page.getByTestId('pdf-canvas-page-3')).toBeInViewport();
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 6');
+  } finally {
+    await app.close().catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
