@@ -153,11 +153,25 @@ export class MetronomeAudioEngine {
     }
   }
 
+  private syncDueState(): void {
+    if (!this.running || !this.audioCtx) {
+      return;
+    }
+    const now = this.audioCtx.currentTime;
+    if (this.scheduledStopTime !== null && now >= this.scheduledStopTime - 1e-9) {
+      this.stop();
+      return;
+    }
+    this.flushDueVisuals(now, 1e-9);
+  }
+
   stepBpm(delta: number): void {
+    this.syncDueState();
     this.setBpm(this.settings.bpm + delta);
   }
 
   setBpm(bpm: number): void {
+    this.syncDueState();
     const clamped = clampBpm(bpm);
     const changed = clamped !== this.settings.bpm;
     this.mutateScheduler(() => {
