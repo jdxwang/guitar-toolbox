@@ -167,6 +167,25 @@ describe('Data safety follow-up', () => {
       expect(await local.loadRecovery(original)).toBeNull();
     });
 
+    it('reports damaged or unreadable recovery snapshots while still checking remaining candidates', async () => {
+      await local.saveRecovery(makeSnapshot(original));
+      const idFile = (await fs.readdir(tmpRoot)).find((name) => name.startsWith('recovery-'));
+      expect(idFile).toBeTruthy();
+      const idFilePath = path.join(tmpRoot, idFile!);
+
+      // Damaged JSON throws instead of silently returning null
+      await fs.writeFile(idFilePath, '{not valid json', 'utf8');
+      await expect(local.loadRecovery(original)).rejects.toThrow(/damaged/i);
+
+      // Invalid schema also throws
+      await fs.writeFile(idFilePath, JSON.stringify({ schemaVersion: 1 }), 'utf8');
+      await expect(local.loadRecovery(original)).rejects.toThrow(/damaged/i);
+
+      // If another candidate has a valid snapshot for the library, it still loads
+      await local.saveRecovery(makeSnapshot({ libraryPath: original.libraryPath }));
+      expect((await local.loadRecovery(original))?.groupId).toBe('grp-1');
+    });
+
     it('drop queued copies that a saved record replaces, but not newer ones', async () => {
       const at = (id: string, revision: number) => ({ ...records[0]!, id, revision });
       await local.enqueuePending(original, [at('rec-1', 2), at('rec-1', 3), at('rec-2', 2)]);

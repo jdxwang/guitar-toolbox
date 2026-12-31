@@ -62,6 +62,15 @@ function toLibraryRef(library: LibraryState): LibraryRef {
   return { libraryId: library.meta.libraryId, libraryPath: library.libraryPath };
 }
 
+function formatAppDataReadError(err: unknown, label: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (/\b(EACCES|EPERM)\b/i.test(raw)) {
+    return `Could not read ${label}: permission denied.`;
+  }
+  const detail = formatUserError(err, '');
+  return detail ? `Could not read ${label}: ${detail}` : `Could not read ${label}.`;
+}
+
 /** One line with every detail that can be edited in History. */
 function describePracticeRecord(record: PracticeRecord, songs: SongRecord[]): string {
   const { activity, bestTempos } = record;
@@ -360,7 +369,7 @@ export const App: React.FC = () => {
             setRecoveryPrompt(snap);
           })
           .catch((err) => {
-            setActionError(formatUserError(err, 'Could not load practice recovery data.'));
+            setActionError(formatAppDataReadError(err, 'practice recovery data'));
           });
       }
       void window.guitarToolbox
@@ -370,7 +379,9 @@ export const App: React.FC = () => {
           if (status.pendingCount > 0) await handleRetryPendingPractice();
         })
         .catch((err) => {
-          setActionError(formatUserError(err, 'Could not load pending practice records.'));
+          setActionError(
+            formatAppDataReadError(err, 'pending practice records (pending-practice.json)')
+          );
         });
       return;
     }
@@ -459,7 +470,15 @@ export const App: React.FC = () => {
     let active = true;
     async function init() {
       try {
-        const cfg = await window.guitarToolbox.getAppConfig();
+        let cfg;
+        try {
+          cfg = await window.guitarToolbox.getAppConfig();
+        } catch (err) {
+          if (active) {
+            setOpenError(formatAppDataReadError(err, "the app's settings (config.json)"));
+          }
+          return;
+        }
         if (!active) return;
         setAppVersion(cfg.appVersion);
         setTheme(cfg.theme);
@@ -483,7 +502,7 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         if (active) {
-          setOpenError(formatUserError(err, 'Failed to load configuration.'));
+          setOpenError(formatUserError(err, 'Could not open the selected library folder.'));
         }
       } finally {
         if (active) setInitializing(false);
