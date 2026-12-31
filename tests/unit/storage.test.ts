@@ -548,4 +548,47 @@ describe('LibraryStore and storage rules', () => {
       writeSpy.mockRestore();
     }
   });
+
+  it('does not overwrite a newer flushed metronome setup when an older write fails', async () => {
+    const userData = path.join(tmpRoot, 'user-data-older-write-fails');
+    await fs.mkdir(userData, { recursive: true });
+    const cfgStore = new LocalConfigStore(userData, { metronomeSetupDelayMs: 40 });
+    await cfgStore.load();
+
+    const baseSetup = createDefaultMetronomeConfig();
+    const writeSpy = vi.spyOn(atomicWrite, 'writeJsonAtomic');
+    try {
+      let notifyWriteAStarted!: () => void;
+      const writeAStarted = new Promise<void>((resolve) => {
+        notifyWriteAStarted = resolve;
+      });
+      let rejectWriteA!: (err: Error) => void;
+      writeSpy.mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectWriteA = reject;
+            notifyWriteAStarted();
+          })
+      );
+
+      // Start flushing setup A and hold its write open
+      cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 150 });
+      const flushA = cfgStore.flushMetronomeSetup();
+      await writeAStarted;
+
+      // Schedule and flush newer setup B while A's write is still in progress
+      cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 210 });
+      const flushB = cfgStore.flushMetronomeSetup();
+
+      // Reject A's write, wait for both flushes, then flush once more
+      rejectWriteA(new Error('older write failed'));
+      await expect(flushA).rejects.toThrow('older write failed');
+      await flushB;
+      await cfgStore.flushMetronomeSetup();
+
+      expect((await new LocalConfigStore(userData).load()).metronomeSetup?.bpm).toBe(210);
+    } finally {
+      writeSpy.mockRestore();
+    }
+  });
 });

@@ -22,6 +22,7 @@ export class LocalConfigStore {
   private cached: LocalConfig | null = null;
   private queue: Promise<void> = Promise.resolve();
   private pendingMetronomeSetup: SavedMetronomeSetup | null = null;
+  private metronomeSetupVersion = 0;
   private metronomeSetupTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(userDataDir: string, options?: { metronomeSetupDelayMs?: number }) {
@@ -101,6 +102,7 @@ export class LocalConfigStore {
 
   scheduleMetronomeSetupSave(setup: SavedMetronomeSetup): void {
     this.pendingMetronomeSetup = setup;
+    this.metronomeSetupVersion += 1;
     if (this.metronomeSetupTimer !== null) {
       clearTimeout(this.metronomeSetupTimer);
     }
@@ -119,11 +121,12 @@ export class LocalConfigStore {
       return;
     }
     const setup = this.pendingMetronomeSetup;
+    const version = this.metronomeSetupVersion;
     this.pendingMetronomeSetup = null;
     try {
       await this.update((curr) => ({ ...curr, metronomeSetup: setup }));
     } catch (err) {
-      if (this.pendingMetronomeSetup === null) {
+      if (this.metronomeSetupVersion === version) {
         this.pendingMetronomeSetup = setup;
       }
       throw err;
