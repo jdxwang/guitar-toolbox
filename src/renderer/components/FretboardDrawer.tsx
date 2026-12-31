@@ -111,6 +111,32 @@ export function reconcileFretboardAfterSave(
   };
 }
 
+export type ParsedWrittenShift =
+  | { status: 'empty'; value: 0 }
+  | { status: 'valid'; value: number }
+  | { status: 'out-of-range' }
+  | { status: 'invalid' };
+
+/**
+ * Parses a custom tuning's written shift text (shared by blur and submit).
+ * Accepts an optional leading + or - followed by digits after trimming,
+ * enforces the [-12, 12] range, and normalises -0 to 0.
+ */
+export function parseCustomWrittenShift(raw: string): ParsedWrittenShift {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return { status: 'empty', value: 0 };
+  }
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    return { status: 'invalid' };
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < -12 || parsed > 12) {
+    return { status: 'out-of-range' };
+  }
+  return { status: 'valid', value: parsed === 0 ? 0 : parsed };
+}
+
 interface FretboardDrawerProps {
   explore: FretboardExploreState;
   displayOptions: FretboardDisplayOptions;
@@ -196,17 +222,9 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
   );
 
   const normalizeCustomShiftInput = () => {
-    const trimmed = customShiftText.trim();
-    if (!trimmed) {
-      setCustomShiftText('0');
-      return;
-    }
-    const parsed = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(parsed) && /^-?\d+$/.test(trimmed)) {
-      const clamped = Math.max(-12, Math.min(12, parsed));
-      setCustomShiftText(String(clamped));
-    } else {
-      setCustomShiftText('0');
+    const parsed = parseCustomWrittenShift(customShiftText);
+    if (parsed.status === 'empty' || parsed.status === 'valid') {
+      setCustomShiftText(String(parsed.value));
     }
   };
 
@@ -230,20 +248,16 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
       }
     }
 
-    const trimmedShift = customShiftText.trim();
-    let parsedShift = 0;
-    if (trimmedShift !== '') {
-      if (!/^-?\d+$/.test(trimmedShift)) {
-        setCustomError('Written shift must be a whole number between -12 and 12.');
-        return;
-      }
-      const n = Number.parseInt(trimmedShift, 10);
-      if (n < -12 || n > 12) {
-        setCustomError('Written shift must be between -12 and 12 semitones.');
-        return;
-      }
-      parsedShift = n;
+    const parsedShiftResult = parseCustomWrittenShift(customShiftText);
+    if (parsedShiftResult.status === 'invalid') {
+      setCustomError('Written shift must be a whole number between -12 and 12.');
+      return;
     }
+    if (parsedShiftResult.status === 'out-of-range') {
+      setCustomError('Written shift must be between -12 and 12 semitones.');
+      return;
+    }
+    const parsedShift = parsedShiftResult.value;
 
     setSaving(true);
     try {

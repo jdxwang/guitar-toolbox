@@ -11,6 +11,7 @@ import type { SongRecord } from '../../src/core/schemas';
 import { getPdfPageCount } from '../../src/main/storage/pdfMeta';
 import {
   computeFretboardSongPatch,
+  parseCustomWrittenShift,
   reconcileFretboardAfterSave,
   type FretboardExploreState,
 } from '../../src/renderer/components/FretboardDrawer';
@@ -558,5 +559,32 @@ describe('Phase 6: #41 computeFretboardSongPatch (D32)', () => {
     expect(refreshed.writtenTonic).toBe('G');
     expect(refreshed.scaleId).toBe('natural-minor');
     expect(refreshed.touched).toEqual({ key: false, tuning: false, capo: false });
+  });
+});
+
+describe('parseCustomWrittenShift', () => {
+  it('parses empty, signed integers, leading zeros, and normalises -0 to 0', () => {
+    expect(parseCustomWrittenShift('')).toEqual({ status: 'empty', value: 0 });
+    expect(parseCustomWrittenShift('   ')).toEqual({ status: 'empty', value: 0 });
+    expect(parseCustomWrittenShift('+2')).toEqual({ status: 'valid', value: 2 });
+    expect(parseCustomWrittenShift(' -02 ')).toEqual({ status: 'valid', value: -2 });
+    expect(parseCustomWrittenShift('12')).toEqual({ status: 'valid', value: 12 });
+    expect(parseCustomWrittenShift('-12')).toEqual({ status: 'valid', value: -12 });
+
+    const negZero = parseCustomWrittenShift('-0');
+    expect(negZero).toEqual({ status: 'valid', value: 0 });
+    if (negZero.status === 'valid') {
+      expect(Object.is(negZero.value, 0)).toBe(true);
+    }
+  });
+
+  it('flags out-of-range and invalid inputs without clamping or coercing to 0', () => {
+    expect(parseCustomWrittenShift('15')).toEqual({ status: 'out-of-range' });
+    expect(parseCustomWrittenShift('-13')).toEqual({ status: 'out-of-range' });
+    expect(parseCustomWrittenShift('+13')).toEqual({ status: 'out-of-range' });
+    expect(parseCustomWrittenShift('abc')).toEqual({ status: 'invalid' });
+    expect(parseCustomWrittenShift('2.5')).toEqual({ status: 'invalid' });
+    expect(parseCustomWrittenShift('+')).toEqual({ status: 'invalid' });
+    expect(parseCustomWrittenShift('--2')).toEqual({ status: 'invalid' });
   });
 });
