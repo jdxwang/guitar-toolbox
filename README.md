@@ -27,7 +27,7 @@ The app is unsigned, so your computer will warn you the first time:
 
 ## Build from source
 
-Needs [Node.js 22+](https://nodejs.org) and Git.
+Needs [Node.js 22.13+](https://nodejs.org) and Git.
 
 ```bash
 git clone https://github.com/jdxwang/guitar-toolbox.git
