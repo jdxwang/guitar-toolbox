@@ -455,6 +455,7 @@ export class MetronomeAudioEngine {
     this.scheduledAudio = [];
     this.visualQueue = [];
     this.scheduler.stop();
+    this.scheduler.setBpm(this.settings.bpm);
 
     if (this.schedulerTimer !== null) {
       window.clearInterval(this.schedulerTimer);

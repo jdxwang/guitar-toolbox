@@ -746,4 +746,48 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
       errorSpy.mockRestore();
     }
   });
+
+  it('plays at the shown BPM after stopping when a trainer step was shown early', async () => {
+    const config = {
+      ...createDefaultMetronomeConfig(),
+      bpm: 80,
+      timeSignature: { beats: 2, unit: 4 as const },
+      accents: ['accent' as const, 'normal' as const],
+      speedTrainer: {
+        enabled: true,
+        startBpm: 80,
+        endBpm: 120,
+        stepBpm: 5,
+        barsPerStep: 1,
+        endBehavior: 'hold' as const,
+      },
+    };
+    const engine = new MetronomeAudioEngine(config, {
+      onBeat: vi.fn(),
+      onRunningChange: vi.fn(),
+    });
+
+    await engine.start(); // beat 0 at 0.02, beat 1 at 0.77, beat 2 (85 BPM) at 1.52
+    // Advance to 3 ms before the bar line (within 4 ms visual lead) so 85 BPM is shown early
+    advanceClock(1.517);
+    expect(engine.getSnapshot().settings.bpm).toBe(85);
+
+    // Stop before the bar line, turn trainer off, and restart
+    engine.stop();
+    expect(engine.getSnapshot().settings.bpm).toBe(85);
+    engine.updateOptions({
+      speedTrainer: { ...config.speedTrainer, enabled: false },
+    });
+
+    sources = [];
+    await engine.start();
+    expect(engine.getSnapshot().settings.bpm).toBe(85);
+    expect(engine.getActiveBpm()).toBe(85);
+
+    advanceClock(fakeNow + 1.6);
+    const times = activeSources().map((s) => s.startTime!);
+    expect(times.length).toBeGreaterThanOrEqual(2);
+    expect(times[1]! - times[0]!).toBeCloseTo(60 / 85, 3);
+    engine.destroy();
+  });
 });
