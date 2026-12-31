@@ -176,6 +176,7 @@ export interface FlushPendingPracticeResult extends PendingPracticeStatus {
 }
 
 export interface AppConfigSnapshot {
+  appVersion: string;
   deviceId: string;
   libraryPath: string | null;
   theme: 'light' | 'dark';

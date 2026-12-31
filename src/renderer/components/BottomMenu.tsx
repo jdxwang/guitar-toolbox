@@ -2,6 +2,7 @@ import React from 'react';
 
 interface BottomMenuProps {
   buttonRef: React.RefObject<HTMLButtonElement | null>;
+  appVersion: string;
   libraryPath: string | null;
   theme: 'light' | 'dark';
   startTimerWithMetronome: boolean;
@@ -12,6 +13,7 @@ interface BottomMenuProps {
 
 export function BottomMenu({
   buttonRef,
+  appVersion,
   libraryPath,
   theme,
   startTimerWithMetronome,
@@ -90,6 +92,14 @@ export function BottomMenu({
           </span>
           <span>Start timer with metronome</span>
         </button>
+        {appVersion && (
+          <>
+            <div className="bottom-menu-divider" />
+            <div className="bottom-menu-version" data-testid="app-version">
+              {appVersion}
+            </div>
+          </>
+        )}
       </div>
     </>
   );

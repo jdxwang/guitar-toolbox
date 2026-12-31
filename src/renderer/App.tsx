@@ -88,6 +88,7 @@ function describePracticeRecord(record: PracticeRecord, songs: SongRecord[]): st
 
 export const App: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [appVersion, setAppVersion] = useState('');
   const [initializing, setInitializing] = useState(true);
   const [library, setLibrary] = useState<LibraryState | null>(null);
   const [manualPath, setManualPath] = useState('');
@@ -452,6 +453,7 @@ export const App: React.FC = () => {
       try {
         const cfg = await window.guitarToolbox.getAppConfig();
         if (!active) return;
+        setAppVersion(cfg.appVersion);
         setTheme(cfg.theme);
         setVolume(cfg.volume);
         setStartTimerWithMetronome(cfg.startTimerWithMetronome);
@@ -1931,6 +1933,7 @@ export const App: React.FC = () => {
         <div className="bottom-bar-group bottom-left">
           <BottomMenu
             buttonRef={bottomMenuBtnRef}
+            appVersion={appVersion}
             libraryPath={library?.libraryPath ?? null}
             theme={theme}
             startTimerWithMetronome={startTimerWithMetronome}
