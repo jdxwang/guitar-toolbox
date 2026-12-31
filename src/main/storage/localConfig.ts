@@ -1,10 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { LocalConfigSchema, SafeIdSchema, type LocalConfig } from '../../core/schemas';
+import {
+  LocalConfigSchema,
+  SafeIdSchema,
+  type LocalConfig,
+  type SavedMetronomeSetup,
+} from '../../core/schemas';
 import { writeJsonAtomic } from './atomicWrite';
 
 const CONFIG_FILENAME = 'config.json';
+const METRONOME_SETUP_DEBOUNCE_MS = 300;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -12,11 +18,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 export class LocalConfigStore {
   private readonly configPath: string;
+  private readonly metronomeSetupDelayMs: number;
   private cached: LocalConfig | null = null;
   private queue: Promise<void> = Promise.resolve();
+  private pendingMetronomeSetup: SavedMetronomeSetup | null = null;
+  private metronomeSetupTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(userDataDir: string) {
+  constructor(userDataDir: string, options?: { metronomeSetupDelayMs?: number }) {
     this.configPath = path.join(userDataDir, CONFIG_FILENAME);
+    this.metronomeSetupDelayMs = options?.metronomeSetupDelayMs ?? METRONOME_SETUP_DEBOUNCE_MS;
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -87,5 +97,29 @@ export class LocalConfigStore {
       this.cached = next;
       return next;
     });
+  }
+
+  scheduleMetronomeSetupSave(setup: SavedMetronomeSetup): void {
+    this.pendingMetronomeSetup = setup;
+    if (this.metronomeSetupTimer !== null) {
+      clearTimeout(this.metronomeSetupTimer);
+    }
+    this.metronomeSetupTimer = setTimeout(() => {
+      this.metronomeSetupTimer = null;
+      void this.flushMetronomeSetup().catch(() => {});
+    }, this.metronomeSetupDelayMs);
+  }
+
+  async flushMetronomeSetup(): Promise<void> {
+    if (this.metronomeSetupTimer !== null) {
+      clearTimeout(this.metronomeSetupTimer);
+      this.metronomeSetupTimer = null;
+    }
+    if (this.pendingMetronomeSetup === null) {
+      return;
+    }
+    const setup = this.pendingMetronomeSetup;
+    this.pendingMetronomeSetup = null;
+    await this.update((curr) => ({ ...curr, metronomeSetup: setup }));
   }
 }

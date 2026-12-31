@@ -2,7 +2,9 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PDFDocument } from 'pdf-lib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDefaultMetronomeConfig } from '../../src/core/metronome';
+import * as atomicWrite from '../../src/main/storage/atomicWrite';
 import { writeJsonAtomic } from '../../src/main/storage/atomicWrite';
 import { LibraryStore } from '../../src/main/storage/libraryStore';
 import { LocalConfigStore } from '../../src/main/storage/localConfig';
@@ -483,5 +485,48 @@ describe('LibraryStore and storage rules', () => {
     const remaining = await store.deleteCustomTuning(openC.id);
     expect(remaining).toHaveLength(0);
     await store.close();
+  });
+
+  it('debounces 60 rapid metronome setups into one write, preserves concurrent updates, no-ops empty flush, and recovers from failed writes', async () => {
+    const userData = path.join(tmpRoot, 'user-data-debounced');
+    await fs.mkdir(userData, { recursive: true });
+    const cfgStore = new LocalConfigStore(userData, { metronomeSetupDelayMs: 40 });
+    await cfgStore.load();
+
+    const writeSpy = vi.spyOn(atomicWrite, 'writeJsonAtomic');
+    try {
+      // Flushing with nothing waiting does nothing
+      await cfgStore.flushMetronomeSetup();
+      expect(writeSpy).toHaveBeenCalledTimes(0);
+
+      // 60 quick setups produce a single disk write with the last value
+      const baseSetup = createDefaultMetronomeConfig();
+      for (let i = 1; i <= 60; i += 1) {
+        cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 100 + i });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      expect((await new LocalConfigStore(userData).load()).metronomeSetup?.bpm).toBe(160);
+
+      // A waiting setup survives a theme change made meanwhile
+      writeSpy.mockClear();
+      cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 175 });
+      await cfgStore.update((curr) => ({ ...curr, theme: 'dark' }));
+      await cfgStore.flushMetronomeSetup();
+      const afterBoth = await new LocalConfigStore(userData).load();
+      expect(afterBoth.theme).toBe('dark');
+      expect(afterBoth.metronomeSetup?.bpm).toBe(175);
+
+      // A failed write does not block later ones
+      writeSpy.mockRejectedValueOnce(new Error('disk full'));
+      cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 180 });
+      await expect(cfgStore.flushMetronomeSetup()).rejects.toThrow('disk full');
+
+      cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 190 });
+      await cfgStore.flushMetronomeSetup();
+      expect((await new LocalConfigStore(userData).load()).metronomeSetup?.bpm).toBe(190);
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 });

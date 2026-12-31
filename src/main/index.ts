@@ -400,17 +400,22 @@ async function createWindow(): Promise<void> {
     }
     const isMaximized = mainWindow.isMaximized();
     const normalBounds = mainWindow.getNormalBounds();
-    pendingBoundsSave = getConfigStore()
-      .update((current) => ({
-        ...current,
-        windowBounds: {
-          width: Math.max(800, Math.round(normalBounds.width)),
-          height: Math.max(600, Math.round(normalBounds.height)),
-          x: Math.round(normalBounds.x),
-          y: Math.round(normalBounds.y),
-          isMaximized,
-        },
-      }))
+    const store = getConfigStore();
+    pendingBoundsSave = store
+      .flushMetronomeSetup()
+      .catch(() => {})
+      .then(() =>
+        store.update((current) => ({
+          ...current,
+          windowBounds: {
+            width: Math.max(800, Math.round(normalBounds.width)),
+            height: Math.max(600, Math.round(normalBounds.height)),
+            x: Math.round(normalBounds.x),
+            y: Math.round(normalBounds.y),
+            isMaximized,
+          },
+        }))
+      )
       .then(
         () => {},
         () => {}
@@ -501,7 +506,9 @@ function toAppConfigSnapshot(cfg: LocalConfig): AppConfigSnapshot {
 
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getConfig', async () => {
-    const cfg = await getConfigStore().load();
+    const store = getConfigStore();
+    await store.flushMetronomeSetup();
+    const cfg = await store.load();
     if (cfg.libraryPath) {
       approveLibraryPath(cfg.libraryPath);
     }
@@ -549,9 +556,9 @@ function registerIpcHandlers(): void {
     await getConfigStore().update((curr) => ({ ...curr, fretboardDisplay }));
   });
 
-  ipcMain.handle('app:setMetronomeSetup', async (_event, rawSetup: unknown) => {
+  ipcMain.handle('app:setMetronomeSetup', (_event, rawSetup: unknown) => {
     const metronomeSetup = SavedMetronomeSetupSchema.parse(rawSetup);
-    await getConfigStore().update((curr) => ({ ...curr, metronomeSetup }));
+    getConfigStore().scheduleMetronomeSetupSave(metronomeSetup);
   });
 
   ipcMain.handle('library:chooseFolder', async () => {
