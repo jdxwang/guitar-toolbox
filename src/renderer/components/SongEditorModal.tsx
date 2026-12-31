@@ -37,14 +37,14 @@ interface EditableSection {
 
 interface SongFormSnapshot {
   documentId: string;
-  startPage: number;
-  endPage: number;
+  startPage: string;
+  endPage: string;
   title: string;
   artist: string;
   tonic: string;
   scaleId: string;
   tuningId: string;
-  capo: number;
+  capo: string;
   targetBpm: string;
   tsBeats: string;
   tsUnit: TimeSignatureUnit;
@@ -111,18 +111,18 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
   const initialDoc = documents.find((d) => d.id === defaultDocId);
 
   const [documentId, setDocumentId] = useState<string>(defaultDocId);
-  const [startPage, setStartPage] = useState<number>(
-    initialSong?.attachments[0]?.startPage ?? 1
+  const [startPage, setStartPage] = useState<string>(
+    String(initialSong?.attachments[0]?.startPage ?? 1)
   );
-  const [endPage, setEndPage] = useState<number>(
-    initialSong?.attachments[0]?.endPage ?? initialDoc?.pageCount ?? 1
+  const [endPage, setEndPage] = useState<string>(
+    String(initialSong?.attachments[0]?.endPage ?? initialDoc?.pageCount ?? 1)
   );
   const [title, setTitle] = useState<string>(initialSong?.title ?? '');
   const [artist, setArtist] = useState<string>(initialSong?.artist ?? '');
   const [tonic, setTonic] = useState<string>(initialSong?.key?.tonic ?? '');
   const [scaleId, setScaleId] = useState<string>(initialSong?.key?.scaleId ?? 'major');
   const [tuningId, setTuningId] = useState<string>(initialSong?.tuningId ?? '');
-  const [capo, setCapo] = useState<number>(initialSong?.capo ?? 0);
+  const [capo, setCapo] = useState<string>(String(initialSong?.capo ?? 0));
   const [targetBpm, setTargetBpm] = useState<string>(
     initialSong?.targetBpm != null ? String(initialSong.targetBpm) : ''
   );
@@ -154,14 +154,14 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
 
   const [initialSnapshot, setInitialSnapshot] = useState<SongFormSnapshot>(() => ({
     documentId: defaultDocId,
-    startPage: initialSong?.attachments[0]?.startPage ?? 1,
-    endPage: initialSong?.attachments[0]?.endPage ?? initialDoc?.pageCount ?? 1,
+    startPage: String(initialSong?.attachments[0]?.startPage ?? 1),
+    endPage: String(initialSong?.attachments[0]?.endPage ?? initialDoc?.pageCount ?? 1),
     title: initialSong?.title ?? '',
     artist: initialSong?.artist ?? '',
     tonic: initialSong?.key?.tonic ?? '',
     scaleId: initialSong?.key?.scaleId ?? 'major',
     tuningId: initialSong?.tuningId ?? '',
-    capo: initialSong?.capo ?? 0,
+    capo: String(initialSong?.capo ?? 0),
     targetBpm: initialSong?.targetBpm != null ? String(initialSong.targetBpm) : '',
     tsBeats: initialSong?.timeSignature ? String(initialSong.timeSignature.beats) : '',
     tsUnit: initialSong?.timeSignature?.unit ?? 4,
@@ -233,8 +233,8 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
     setDocumentId(nextDocId);
     const nextDoc = documents.find((d) => d.id === nextDocId);
     if (nextDoc) {
-      setStartPage(1);
-      setEndPage(nextDoc.pageCount);
+      setStartPage('1');
+      setEndPage(String(nextDoc.pageCount));
       setShowThumbnails(nextDoc.pageCount > 1);
     }
   };
@@ -277,16 +277,24 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
       setError('Please select a PDF document.');
       return null;
     }
+    const parsedStartPage = startPage.trim() === '' ? NaN : Number(startPage);
+    const parsedEndPage = endPage.trim() === '' ? NaN : Number(endPage);
     if (
-      !Number.isInteger(startPage) ||
-      !Number.isInteger(endPage) ||
-      startPage < 1 ||
-      endPage > selectedDoc.pageCount ||
-      endPage < startPage
+      !Number.isInteger(parsedStartPage) ||
+      !Number.isInteger(parsedEndPage) ||
+      parsedStartPage < 1 ||
+      parsedEndPage > selectedDoc.pageCount ||
+      parsedEndPage < parsedStartPage
     ) {
       setError(
         `Page range must be between 1 and ${selectedDoc.pageCount}, with start page ≤ end page.`
       );
+      return null;
+    }
+
+    const parsedCapo = capo.trim() === '' ? 0 : Number(capo);
+    if (!Number.isInteger(parsedCapo) || parsedCapo < 0 || parsedCapo > 12) {
+      setError('Capo must be a whole number between 0 and 12.');
       return null;
     }
 
@@ -322,9 +330,9 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
       let secPage: number | null = null;
       if (sec.page.trim() !== '') {
         const p = Number(sec.page);
-        if (!Number.isInteger(p) || p < startPage || p > endPage) {
+        if (!Number.isInteger(p) || p < parsedStartPage || p > parsedEndPage) {
           setError(
-            `Section "${secName}" page must be between ${startPage} and ${endPage}.`
+            `Section "${secName}" page must be between ${parsedStartPage} and ${parsedEndPage}.`
           );
           return null;
         }
@@ -357,13 +365,13 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
           id: attachmentId,
           type: 'pdf',
           documentId: selectedDoc.id,
-          startPage,
-          endPage,
+          startPage: parsedStartPage,
+          endPage: parsedEndPage,
         },
       ],
       key: tonic ? { tonic, scaleId } : null,
       tuningId: tuningId || null,
-      capo,
+      capo: parsedCapo,
       targetBpm: parsedTargetBpm,
       timeSignature: parsedTs,
       sections: parsedSections,
@@ -381,29 +389,33 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
       if (mode === 'create') {
         await onSaveCreate(payload, addAnother);
         if (addAnother && selectedDoc) {
-          const nextStart = Math.min(endPage + 1, selectedDoc.pageCount);
+          const prevEnd = Number.parseInt(endPage, 10);
+          const nextStart = Math.min(
+            (Number.isFinite(prevEnd) ? prevEnd : selectedDoc.pageCount) + 1,
+            selectedDoc.pageCount
+          );
           const nextEnd = selectedDoc.pageCount;
           setTitle('');
           setArtist('');
-          setStartPage(nextStart);
-          setEndPage(nextEnd);
+          setStartPage(String(nextStart));
+          setEndPage(String(nextEnd));
           setTonic('');
           setTuningId('');
-          setCapo(0);
+          setCapo('0');
           setTargetBpm('');
           setTsBeats('');
           setSections([]);
           setNotes('');
           setInitialSnapshot({
             documentId: selectedDoc.id,
-            startPage: nextStart,
-            endPage: nextEnd,
+            startPage: String(nextStart),
+            endPage: String(nextEnd),
             title: '',
             artist: '',
             tonic: '',
             scaleId,
             tuningId: '',
-            capo: 0,
+            capo: '0',
             targetBpm: '',
             tsBeats: '',
             tsUnit,
@@ -523,11 +535,18 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
               <input
                 id="song-start-page"
                 className="input"
-                type="number"
-                min={1}
-                max={selectedDoc?.pageCount ?? 1}
+                type="text"
+                inputMode="numeric"
                 value={startPage}
-                onChange={(e) => setStartPage(Number(e.target.value))}
+                onChange={(e) => setStartPage(e.target.value)}
+                onBlur={() => {
+                  const trimmed = startPage.trim();
+                  if (!trimmed) return;
+                  const parsed = Number.parseInt(trimmed, 10);
+                  if (Number.isFinite(parsed) && /^\d+$/.test(trimmed)) {
+                    setStartPage(String(parsed));
+                  }
+                }}
               />
             </div>
             <div className="form-field">
@@ -535,46 +554,59 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
               <input
                 id="song-end-page"
                 className="input"
-                type="number"
-                min={1}
-                max={selectedDoc?.pageCount ?? 1}
+                type="text"
+                inputMode="numeric"
                 value={endPage}
-                onChange={(e) => setEndPage(Number(e.target.value))}
+                onChange={(e) => setEndPage(e.target.value)}
+                onBlur={() => {
+                  const trimmed = endPage.trim();
+                  if (!trimmed) return;
+                  const parsed = Number.parseInt(trimmed, 10);
+                  if (Number.isFinite(parsed) && /^\d+$/.test(trimmed)) {
+                    setEndPage(String(parsed));
+                  }
+                }}
               />
             </div>
           </div>
 
-          {selectedDoc && (
-            <div>
-              <div className="row-between mb-2">
-                <span className="muted text-xs">
-                  Selected range: pages {startPage}–{endPage} (
-                  {Math.max(0, endPage - startPage + 1)}{' '}
-                  {endPage - startPage + 1 === 1 ? 'page' : 'pages'})
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setShowThumbnails((v) => !v)}
-                >
-                  {showThumbnails ? 'Hide Thumbnails' : 'Pick Pages from Thumbnails'}
-                </button>
+          {selectedDoc && (() => {
+            const displayStart = Number.parseInt(startPage, 10);
+            const displayEnd = Number.parseInt(endPage, 10);
+            const safeStart = Number.isFinite(displayStart) ? displayStart : 1;
+            const safeEnd = Number.isFinite(displayEnd) ? displayEnd : selectedDoc.pageCount;
+            const rangeCount = Math.max(0, safeEnd - safeStart + 1);
+            return (
+              <div>
+                <div className="row-between mb-2">
+                  <span className="muted text-xs">
+                    Selected range: pages {startPage || '?'}–{endPage || '?'} ({rangeCount}{' '}
+                    {rangeCount === 1 ? 'page' : 'pages'})
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setShowThumbnails((v) => !v)}
+                  >
+                    {showThumbnails ? 'Hide Thumbnails' : 'Pick Pages from Thumbnails'}
+                  </button>
+                </div>
+                {showThumbnails && (
+                  <PdfThumbnailPicker
+                    key={selectedDoc.id}
+                    documentId={selectedDoc.id}
+                    pageCount={selectedDoc.pageCount}
+                    startPage={safeStart}
+                    endPage={safeEnd}
+                    onSelectRange={(s, e) => {
+                      setStartPage(String(s));
+                      setEndPage(String(e));
+                    }}
+                  />
+                )}
               </div>
-              {showThumbnails && (
-                <PdfThumbnailPicker
-                  key={selectedDoc.id}
-                  documentId={selectedDoc.id}
-                  pageCount={selectedDoc.pageCount}
-                  startPage={startPage}
-                  endPage={endPage}
-                  onSelectRange={(s, e) => {
-                    setStartPage(s);
-                    setEndPage(e);
-                  }}
-                />
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           <div className="form-row">
             <div className="form-field">
@@ -631,11 +663,21 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
               <input
                 id="song-capo"
                 className="input"
-                type="number"
-                min={0}
-                max={12}
+                type="text"
+                inputMode="numeric"
                 value={capo}
-                onChange={(e) => setCapo(Math.max(0, Math.min(12, Number(e.target.value) || 0)))}
+                onChange={(e) => setCapo(e.target.value)}
+                onBlur={() => {
+                  const trimmed = capo.trim();
+                  if (!trimmed) {
+                    setCapo('0');
+                    return;
+                  }
+                  const parsed = Number.parseInt(trimmed, 10);
+                  if (Number.isFinite(parsed) && /^\d+$/.test(trimmed)) {
+                    setCapo(String(Math.max(0, Math.min(12, parsed))));
+                  }
+                }}
               />
             </div>
           </div>
