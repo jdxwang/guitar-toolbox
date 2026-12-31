@@ -293,13 +293,52 @@ test('Phase 6: metronome stop/repeat fixes, restricted PDF import, fretboard sav
     await expect(page2.getByTestId('custom-tuning-form')).not.toBeVisible();
     await page2.keyboard.press('Escape');
 
-    const settingsJson = JSON.parse(
-      await fs.readFile(path.join(libraryDir, 'settings.json'), 'utf8')
-    );
+    const settingsPath = path.join(libraryDir, 'settings.json');
+    const settingsJson = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
     const savedTuning = settingsJson.customTunings.find(
       (t: { name: string }) => t.name === 'D Standard'
     );
     expect(savedTuning?.writtenShift).toBe(-2);
+
+    // Invalid and out-of-range written shifts show errors, keep typed text, and do not save;
+    // leading +2 saves writtenShift: 2 when clicking Save Tuning (which blurs the input first)
+    const settingsBeforeInvalid = await fs.readFile(settingsPath, 'utf8');
+    await page2.getByTestId('fretboard-more').click();
+    await page2.getByRole('button', { name: '+ Tuning' }).click();
+    const customForm = page2.getByTestId('custom-tuning-form');
+    await customForm.getByLabel('Custom tuning name').fill('F# Standard');
+    await customForm.getByLabel('Custom tuning notes').fill('F# B E A C# F#');
+    const shiftInput2 = customForm.getByLabel('Custom tuning written shift');
+
+    await shiftInput2.fill('');
+    await shiftInput2.pressSequentially('15');
+    await customForm.getByRole('button', { name: 'Save Tuning' }).click();
+    await expect(customForm).toBeVisible();
+    await expect(customForm).toContainText('Written shift must be between -12 and 12 semitones.');
+    await expect(shiftInput2).toHaveValue('15');
+    expect(await fs.readFile(settingsPath, 'utf8')).toBe(settingsBeforeInvalid);
+
+    await shiftInput2.fill('');
+    await shiftInput2.pressSequentially('abc');
+    await customForm.getByRole('button', { name: 'Save Tuning' }).click();
+    await expect(customForm).toBeVisible();
+    await expect(customForm).toContainText(
+      'Written shift must be a whole number between -12 and 12.'
+    );
+    await expect(shiftInput2).toHaveValue('abc');
+    expect(await fs.readFile(settingsPath, 'utf8')).toBe(settingsBeforeInvalid);
+
+    await shiftInput2.fill('');
+    await shiftInput2.pressSequentially('+2');
+    await customForm.getByRole('button', { name: 'Save Tuning' }).click();
+    await expect(customForm).not.toBeVisible();
+    await page2.keyboard.press('Escape');
+
+    const settingsAfterPlusTwo = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+    const savedPlusTwo = settingsAfterPlusTwo.customTunings.find(
+      (t: { name: string }) => t.name === 'F# Standard'
+    );
+    expect(savedPlusTwo?.writtenShift).toBe(2);
 
     // #42 (watch-for): Clearing page and capo fields in Song Editor doesn't leave a leading zero
     const songRow = page2.locator('.song-row').filter({ hasText: 'Unset Metadata Song' });
