@@ -1,5 +1,134 @@
 import React, { useRef, useState } from 'react';
 
+export interface NumericInputProps {
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (next: number) => void;
+  onStep?: (delta: number) => void;
+  ariaLabel: string;
+  className?: string;
+  disabled?: boolean;
+  testId?: string;
+}
+
+export const NumericInput: React.FC<NumericInputProps> = ({
+  value,
+  min,
+  max,
+  onCommit,
+  onStep,
+  ariaLabel,
+  className = '',
+  disabled = false,
+  testId,
+}) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const skipNextBlurRef = useRef(false);
+
+  const commitValue = (raw: string | null) => {
+    if (raw === null || raw.length === 0 || !/^\d+$/.test(raw)) {
+      return;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.max(min, Math.min(max, parsed));
+      onCommit(clamped);
+    }
+  };
+
+  const commitDraft = () => {
+    const current = draft;
+    setDraft(null);
+    commitValue(current);
+  };
+
+  const applyInsertedText = (input: HTMLInputElement, inserted: string) => {
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    const candidate = input.value.slice(0, start) + inserted + input.value.slice(end);
+    const trimmed = candidate.trim();
+    if (/^\d+$/.test(trimmed)) {
+      setDraft(trimmed);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      className={className}
+      aria-label={ariaLabel}
+      data-testid={testId}
+      disabled={disabled}
+      value={draft ?? String(value)}
+      onFocus={() => {
+        skipNextBlurRef.current = false;
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        if (/^\d*$/.test(next)) {
+          setDraft(next);
+        } else {
+          const trimmed = next.trim();
+          if (/^\d+$/.test(trimmed)) {
+            setDraft(trimmed);
+          }
+        }
+      }}
+      onPaste={(e) => {
+        e.preventDefault();
+        applyInsertedText(e.currentTarget, e.clipboardData.getData('text'));
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        applyInsertedText(e.currentTarget, e.dataTransfer.getData('text'));
+      }}
+      onBlur={() => {
+        if (skipNextBlurRef.current) {
+          skipNextBlurRef.current = false;
+          return;
+        }
+        commitDraft();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          commitDraft();
+          skipNextBlurRef.current = true;
+          e.currentTarget.blur();
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          skipNextBlurRef.current = true;
+          setDraft(null);
+          e.currentTarget.blur();
+          return;
+        }
+        if (onStep && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+          if (e.ctrlKey || e.altKey || e.metaKey) {
+            return;
+          }
+          e.preventDefault();
+          if (draft !== null) {
+            commitValue(draft);
+            setDraft(null);
+          }
+          const delta = (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 5 : 1);
+          onStep(delta);
+          return;
+        }
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (!/^[0-9]$/.test(e.key)) {
+            e.preventDefault();
+          }
+        }
+      }}
+    />
+  );
+};
+
 export interface NumericFieldProps {
   label: string;
   ariaLabel: string;
@@ -21,55 +150,17 @@ export const NumericField: React.FC<NumericFieldProps> = ({
   disabled = false,
   className = '',
 }) => {
-  const [draft, setDraft] = useState<string | null>(null);
-  const skipNextBlurRef = useRef(false);
-
-  const commitDraft = () => {
-    const current = draft;
-    setDraft(null);
-    if (current === null) return;
-    const parsed = Number.parseInt(current, 10);
-    if (Number.isFinite(parsed)) {
-      const clamped = Math.max(min, Math.min(max, Math.round(parsed)));
-      onCommit(clamped);
-    }
-  };
-
   return (
     <label className={`ui-numeric-field${className ? ` ${className}` : ''}`}>
       <span>{label}</span>
-      <input
-        type="text"
-        inputMode="numeric"
+      <NumericInput
         className="input ui-numeric-input"
-        aria-label={ariaLabel}
+        ariaLabel={ariaLabel}
+        value={value}
+        min={min}
+        max={max}
+        onCommit={onCommit}
         disabled={disabled}
-        value={draft ?? String(value)}
-        onFocus={() => {
-          skipNextBlurRef.current = false;
-          setDraft(String(value));
-        }}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => {
-          if (skipNextBlurRef.current) {
-            skipNextBlurRef.current = false;
-            return;
-          }
-          commitDraft();
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            commitDraft();
-            skipNextBlurRef.current = true;
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            skipNextBlurRef.current = true;
-            setDraft(null);
-            e.currentTarget.blur();
-          }
-        }}
       />
     </label>
   );

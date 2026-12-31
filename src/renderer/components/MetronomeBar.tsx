@@ -1,12 +1,14 @@
-import React, { useRef, useState } from 'react';
+import React from 'react';
 import {
-  clampBpm,
   cycleBeatAccent,
   getEffectiveBeatsPerBar,
+  MAX_BPM,
+  MIN_BPM,
   type BeatAccent,
   type MetronomeConfig,
 } from '../../core/metronome';
 import type { VisualBeatState } from '../lib/metronomeAudio';
+import { NumericInput } from './NumericField';
 
 interface MetronomeBarProps {
   config: MetronomeConfig;
@@ -44,20 +46,6 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
   onTapTempo,
   onToggleSettings,
 }) => {
-  const [bpmDraft, setBpmDraft] = useState<string | null>(null);
-  const skipNextBlurRef = useRef(false);
-
-  const commitBpmDraft = () => {
-    const draft = bpmDraft;
-    setBpmDraft(null);
-    if (draft === null) return;
-    const parsed = Number.parseInt(draft, 10);
-    if (Number.isFinite(parsed)) {
-      const clamped = clampBpm(parsed);
-      onChangeBpm(clamped);
-    }
-  };
-
   const activeTimeSig = visualBeat?.timeSignature ?? config.timeSignature;
   const activeBeatUnit = visualBeat?.beatUnit ?? config.beatUnit;
   const beatsCount = visualBeat?.beatsInBar ?? getEffectiveBeatsPerBar(activeTimeSig, activeBeatUnit);
@@ -122,38 +110,15 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
           −
         </button>
         <div className="metronome-bpm-readout">
-          <input
-            type="text"
-            inputMode="numeric"
+          <NumericInput
             className="input metronome-bpm-input"
-            aria-label="Tempo BPM"
-            data-testid="metronome-bpm-input"
-            value={bpmDraft ?? String(config.bpm)}
-            onFocus={() => {
-              skipNextBlurRef.current = false;
-              setBpmDraft(String(config.bpm));
-            }}
-            onChange={(e) => setBpmDraft(e.target.value)}
-            onBlur={() => {
-              if (skipNextBlurRef.current) {
-                skipNextBlurRef.current = false;
-                return;
-              }
-              commitBpmDraft();
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                commitBpmDraft();
-                skipNextBlurRef.current = true;
-                (e.target as HTMLInputElement).blur();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                e.stopPropagation();
-                skipNextBlurRef.current = true;
-                setBpmDraft(null);
-                (e.target as HTMLInputElement).blur();
-              }
-            }}
+            ariaLabel="Tempo BPM"
+            testId="metronome-bpm-input"
+            value={config.bpm}
+            min={MIN_BPM}
+            max={MAX_BPM}
+            onCommit={onChangeBpm}
+            onStep={onStepBpm}
           />
           <span className="metronome-bpm-unit">BPM</span>
         </div>
