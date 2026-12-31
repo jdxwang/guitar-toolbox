@@ -687,4 +687,56 @@ describe('Library and practice data durability', () => {
 
     await store.close();
   });
+
+  it('keeps every change when song edits, archiving and tuning deletion overlap', async () => {
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    const pdfPath = path.join(fixturesDir, 'overlap.pdf');
+    await createSamplePdf(pdfPath, 1);
+    const imported = await store.importPdf(pdfPath);
+    if (imported.status !== 'imported') throw new Error('expected imported');
+    const [tuning] = await store.saveCustomTuning({
+      name: 'Open C',
+      notes: ['C', 'G', 'C', 'G', 'C', 'E'],
+      writtenShift: 0,
+    });
+    const song = await store.createSong({
+      title: 'Overlap Song',
+      artist: 'Tester',
+      attachments: [
+        { id: 'a1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 1 },
+      ],
+      capo: 0,
+      sections: [],
+      notes: '',
+    });
+
+    const [, , deletion] = await Promise.allSettled([
+      store.updateSong({
+        id: song.id,
+        title: song.title,
+        artist: song.artist,
+        attachments: song.attachments,
+        tuningId: tuning!.id,
+        capo: 2,
+        sections: [],
+        notes: '',
+      }),
+      store.setSongArchived(song.id, true),
+      store.deleteCustomTuning(tuning!.id),
+    ]);
+
+    expect(deletion.status).toBe('rejected');
+    const expected = { tuningId: tuning!.id, capo: 2, archived: true };
+    expect(store.getState()?.songs[0]).toMatchObject(expected);
+    const onDisk = JSON.parse(
+      await fs.readFile(path.join(libraryDir, 'songs', `${song.id}.json`), 'utf8')
+    );
+    expect(onDisk).toMatchObject(expected);
+
+    // A rejected change must not block later ones
+    expect((await store.setSongArchived(song.id, false)).archived).toBe(false);
+
+    await store.close();
+  });
 });

@@ -120,6 +120,7 @@ export class LibraryStore {
   private readonly openPdfHandles = new Map<string, fs.FileHandle>();
   private activePdfReads = 0;
   private pdfIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  private songChangeQueue: Promise<unknown> = Promise.resolve();
 
   constructor(deviceId: string) {
     this.deviceId = SafeIdSchema.parse(deviceId);
@@ -127,6 +128,16 @@ export class LibraryStore {
 
   setStateChangeListener(listener: ((state: LibraryState) => void) | null): void {
     this.onStateChange = listener;
+  }
+
+  /**
+   * Runs changes that read a song and write it back one at a time, so overlapping
+   * ones can't overwrite each other or delete a tuning that is being saved to a song.
+   */
+  private runSongChange<T>(change: () => Promise<T>): Promise<T> {
+    const result = this.songChangeQueue.then(change);
+    this.songChangeQueue = result.catch(() => {});
+    return result;
   }
 
   getState(): LibraryState | null {
@@ -946,88 +957,94 @@ export class LibraryStore {
   }
 
   async updateSong(rawInput: UpdateSongInput): Promise<SongRecord> {
-    const state = await this.requireWritableStateVerified();
-    const input = UpdateSongInputSchema.parse(rawInput);
+    return this.runSongChange(async () => {
+      const state = await this.requireWritableStateVerified();
+      const input = UpdateSongInputSchema.parse(rawInput);
 
-    const existing = state.songs.find((s) => s.id === input.id);
-    if (!existing) {
-      throw new Error(`Song not found: ${input.id}`);
-    }
+      const existing = state.songs.find((s) => s.id === input.id);
+      if (!existing) {
+        throw new Error(`Song not found: ${input.id}`);
+      }
 
-    this.validateSongAttachmentsAndSections(state, input.attachments, input.sections);
+      this.validateSongAttachmentsAndSections(state, input.attachments, input.sections);
 
-    const updated: SongRecord = SongRecordSchema.parse({
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      id: existing.id,
-      title: input.title,
-      artist: input.artist,
-      attachments: input.attachments,
-      key: input.key ?? null,
-      tuningId: input.tuningId ?? null,
-      capo: input.capo,
-      targetBpm: input.targetBpm ?? null,
-      timeSignature: input.timeSignature ?? null,
-      sections: input.sections,
-      notes: input.notes,
-      archived: input.archived ?? existing.archived,
-      updatedAt: new Date().toISOString(),
+      const updated: SongRecord = SongRecordSchema.parse({
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        id: existing.id,
+        title: input.title,
+        artist: input.artist,
+        attachments: input.attachments,
+        key: input.key ?? null,
+        tuningId: input.tuningId ?? null,
+        capo: input.capo,
+        targetBpm: input.targetBpm ?? null,
+        timeSignature: input.timeSignature ?? null,
+        sections: input.sections,
+        notes: input.notes,
+        archived: input.archived ?? existing.archived,
+        updatedAt: new Date().toISOString(),
+      });
+
+      const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${updated.id}.json`]);
+      await writeJsonAtomic(songPath, updated);
+
+      state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
+      return updated;
     });
-
-    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${updated.id}.json`]);
-    await writeJsonAtomic(songPath, updated);
-
-    state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
-    return updated;
   }
 
   async setSongArchived(songId: string, archived: boolean): Promise<SongRecord> {
-    const state = await this.requireWritableStateVerified();
-    const safeId = SafeIdSchema.parse(songId);
-    const existing = state.songs.find((s) => s.id === safeId);
-    if (!existing) {
-      throw new Error(`Song not found: ${safeId}`);
-    }
+    return this.runSongChange(async () => {
+      const state = await this.requireWritableStateVerified();
+      const safeId = SafeIdSchema.parse(songId);
+      const existing = state.songs.find((s) => s.id === safeId);
+      if (!existing) {
+        throw new Error(`Song not found: ${safeId}`);
+      }
 
-    const updated: SongRecord = SongRecordSchema.parse({
-      ...existing,
-      archived,
-      updatedAt: new Date().toISOString(),
+      const updated: SongRecord = SongRecordSchema.parse({
+        ...existing,
+        archived,
+        updatedAt: new Date().toISOString(),
+      });
+      const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${updated.id}.json`]);
+      await writeJsonAtomic(songPath, updated);
+
+      state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
+      return updated;
     });
-    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${updated.id}.json`]);
-    await writeJsonAtomic(songPath, updated);
-
-    state.songs = state.songs.map((s) => (s.id === updated.id ? updated : s));
-    return updated;
   }
 
   async deleteSong(songId: string): Promise<void> {
-    const state = await this.requireWritableStateVerified();
-    const safeId = SafeIdSchema.parse(songId);
-    const existing = state.songs.find((s) => s.id === safeId);
-    if (!existing) {
-      throw new Error(`Song not found: ${safeId}`);
-    }
+    return this.runSongChange(async () => {
+      const state = await this.requireWritableStateVerified();
+      const safeId = SafeIdSchema.parse(songId);
+      const existing = state.songs.find((s) => s.id === safeId);
+      if (!existing) {
+        throw new Error(`Song not found: ${safeId}`);
+      }
 
-    // Re-check sessions on disk to make sure no practice records exist
-    const historyCheck = await scanPracticeHistory(state.libraryPath);
-    const fullyRead = historyCheck.damaged.length === 0 && historyCheck.newerVersion === null;
-    if (fullyRead) {
-      state.songIdsWithHistory = Array.from(historyCheck.songIds);
-    }
-    if (historyCheck.songIds.has(safeId)) {
-      throw new Error(
-        'This song has practice history and cannot be permanently deleted. Archive it instead.'
-      );
-    }
-    if (!fullyRead) {
-      throw new Error(
-        'Some practice history could not be read, so this song may have been practised and cannot be permanently deleted. Archive it instead.'
-      );
-    }
+      // Re-check sessions on disk to make sure no practice records exist
+      const historyCheck = await scanPracticeHistory(state.libraryPath);
+      const fullyRead = historyCheck.damaged.length === 0 && historyCheck.newerVersion === null;
+      if (fullyRead) {
+        state.songIdsWithHistory = Array.from(historyCheck.songIds);
+      }
+      if (historyCheck.songIds.has(safeId)) {
+        throw new Error(
+          'This song has practice history and cannot be permanently deleted. Archive it instead.'
+        );
+      }
+      if (!fullyRead) {
+        throw new Error(
+          'Some practice history could not be read, so this song may have been practised and cannot be permanently deleted. Archive it instead.'
+        );
+      }
 
-    const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${safeId}.json`]);
-    await fs.unlink(songPath);
-    state.songs = state.songs.filter((s) => s.id !== safeId);
+      const songPath = await resolveLibraryPath(state.libraryPath, ['songs', `${safeId}.json`]);
+      await fs.unlink(songPath);
+      state.songs = state.songs.filter((s) => s.id !== safeId);
+    });
   }
 
   async getDocumentPdfInfo(documentId: string): Promise<{ fileSize: number }> {
@@ -1274,26 +1291,28 @@ export class LibraryStore {
   }
 
   async deleteCustomTuning(tuningId: string): Promise<CustomTuning[]> {
-    const state = await this.requireWritableSettingsVerified();
-    const usingSongs = state.songs.filter((s) => s.tuningId === tuningId);
-    if (usingSongs.length > 0) {
-      const names = usingSongs.map((s) => s.title).join(', ');
-      throw new Error(
-        `This custom tuning is in use and cannot be deleted (${names}). Change those songs' tuning first.`
-      );
-    }
-    const nextTunings = state.settings.customTunings.filter((t) => t.id !== tuningId);
-    const updatedSettings: LibrarySettings = SettingsSchema.parse({
-      ...state.settings,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      customTunings: nextTunings,
-      updatedAt: new Date().toISOString(),
-    });
+    return this.runSongChange(async () => {
+      const state = await this.requireWritableSettingsVerified();
+      const usingSongs = state.songs.filter((s) => s.tuningId === tuningId);
+      if (usingSongs.length > 0) {
+        const names = usingSongs.map((s) => s.title).join(', ');
+        throw new Error(
+          `This custom tuning is in use and cannot be deleted (${names}). Change those songs' tuning first.`
+        );
+      }
+      const nextTunings = state.settings.customTunings.filter((t) => t.id !== tuningId);
+      const updatedSettings: LibrarySettings = SettingsSchema.parse({
+        ...state.settings,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        customTunings: nextTunings,
+        updatedAt: new Date().toISOString(),
+      });
 
-    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
-    await writeJsonAtomic(settingsPath, updatedSettings);
-    state.settings = updatedSettings;
-    return updatedSettings.customTunings;
+      const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
+      await writeJsonAtomic(settingsPath, updatedSettings);
+      state.settings = updatedSettings;
+      return updatedSettings.customTunings;
+    });
   }
 
   buildNewPracticeRecords(rawInputs: readonly SavePracticeRecordInput[]): PracticeRecord[] {

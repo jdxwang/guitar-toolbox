@@ -119,7 +119,6 @@ export const App: React.FC = () => {
   const [deleteConfirmSong, setDeleteConfirmSong] = useState<SongRecord | null>(null);
   const [deleteTuningPrompt, setDeleteTuningPrompt] = useState<{
     tuning: TuningDefinition;
-    usingSongs: SongRecord[];
   } | null>(null);
   const [deleteConfirmPreset, setDeleteConfirmPreset] = useState<MetronomePreset | null>(null);
   const [updateConfirmPreset, setUpdateConfirmPreset] = useState<MetronomePreset | null>(null);
@@ -782,14 +781,15 @@ export const App: React.FC = () => {
     return updatedTunings;
   }, []);
 
-  const handleRequestDeleteCustomTuning = useCallback(
-    (tuning: TuningDefinition) => {
-      const usingSongs = (library?.songs ?? []).filter((s) => s.tuningId === tuning.id);
-      setActionError(null);
-      setDeleteTuningPrompt({ tuning, usingSongs });
-    },
-    [library]
-  );
+  const handleRequestDeleteCustomTuning = useCallback((tuning: TuningDefinition) => {
+    setActionError(null);
+    setDeleteTuningPrompt({ tuning });
+  }, []);
+
+  // Read from the library so a save that finishes while the prompt is open is counted
+  const songsUsingPromptTuning = deleteTuningPrompt
+    ? (library?.songs ?? []).filter((s) => s.tuningId === deleteTuningPrompt.tuning.id)
+    : [];
 
   const handleConfirmDeleteCustomTuning = useCallback(async () => {
     if (!deleteTuningPrompt) return;
@@ -966,7 +966,6 @@ export const App: React.FC = () => {
         timeSignature: selectedSong.timeSignature ?? null,
         sections: selectedSong.sections,
         notes: selectedSong.notes,
-        archived: selectedSong.archived,
       });
       setLibrary((prev) =>
         prev
@@ -2298,7 +2297,7 @@ export const App: React.FC = () => {
       )}
 
       {deleteTuningPrompt &&
-        (deleteTuningPrompt.usingSongs.length > 0 ? (
+        (songsUsingPromptTuning.length > 0 ? (
           <Modal
             title="Tuning Is in Use"
             ariaLabel="Tuning in use"
@@ -2318,10 +2317,10 @@ export const App: React.FC = () => {
           >
             <p className="modal-copy">
               <strong>{deleteTuningPrompt.tuning.name}</strong> cannot be deleted because it is
-              used by {deleteTuningPrompt.usingSongs.length === 1 ? 'this song' : 'these songs'}:
+              used by {songsUsingPromptTuning.length === 1 ? 'this song' : 'these songs'}:
             </p>
             <ul className="banner-list modal-copy">
-              {deleteTuningPrompt.usingSongs.map((song) => (
+              {songsUsingPromptTuning.map((song) => (
                 <li key={song.id}>
                   {song.title}
                   {song.archived ? ' (Archived)' : ''}
@@ -2329,7 +2328,7 @@ export const App: React.FC = () => {
               ))}
             </ul>
             <p className="muted text-sm modal-copy">
-              Change {deleteTuningPrompt.usingSongs.length === 1 ? 'its' : 'their'} tuning first.
+              Change {songsUsingPromptTuning.length === 1 ? 'its' : 'their'} tuning first.
             </p>
           </Modal>
         ) : (
