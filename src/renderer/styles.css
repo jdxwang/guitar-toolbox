@@ -1402,10 +1402,19 @@ dialog.modal-dialog::backdrop {
   flex-shrink: 0;
 }
 
+.metronome-step-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .metronome-step {
   min-width: 32px;
-  height: 32px;
-  font-size: var(--text-lg);
+  height: 24px;
+  padding: 0 4px;
+  font-size: var(--text-xs);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .metronome-bpm-readout {

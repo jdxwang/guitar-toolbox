@@ -302,7 +302,7 @@ test('Metronome popover: beats, keyboard Space/Enter, closing, playback, scrolli
       'aria-pressed',
       'true'
     );
-    await page.getByLabel('Increase tempo').click();
+    await page.getByLabel('+1 BPM').click();
     await expect(popover).toBeVisible();
     await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
 
@@ -577,6 +577,13 @@ test('Bottom bar fits at the minimum window size with 1, 4, 6, 12, 16 and 24 bea
 
     // Verify bottom bar layout: menu on left, tags don't overlap menu, metronome centered, fretboard + timer on right
     const barBox = await bar.boundingBox();
+    expect(barBox!.height).toBeLessThanOrEqual(68.5);
+    for (const label of ['−1 BPM', '−5 BPM', '+1 BPM', '+5 BPM']) {
+      const btnBox = await page.getByLabel(label, { exact: true }).boundingBox();
+      expect(btnBox, label).not.toBeNull();
+      expect(btnBox!.width, `${label} width`).toBeGreaterThanOrEqual(32);
+      expect(btnBox!.height, `${label} height`).toBeGreaterThanOrEqual(24);
+    }
     const menuBox = await page.getByTestId('bottom-menu-toggle').boundingBox();
     const tagsBox = await page.getByTestId('metronome-tags').boundingBox();
     const metronomeBox = await page.getByTestId('metronome-bar').boundingBox();
@@ -603,6 +610,203 @@ test('Bottom bar fits at the minimum window size with 1, 4, 6, 12, 16 and 24 bea
     await menuPopover.getByRole('button', { name: 'Dark Theme' }).click();
     await expect(menuPopover).not.toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer sync, and immediate close persistence', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-phase7-e2e-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const libraryDir = path.join(tmpRoot, 'Library');
+
+  const launchApp = () =>
+    electron.launch({
+      args: [path.resolve('.')],
+      env: {
+        ...process.env,
+        GUITAR_TOOLBOX_USER_DATA: userData,
+        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+      },
+    });
+
+  let app = await launchApp();
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    const bpmInput = page.getByTestId('metronome-bpm-input');
+    await expect(bpmInput).toHaveValue('120');
+
+    // 1. 20 synchronous button clicks in one page.evaluate add 20 when stopped
+    await page.evaluate(() => {
+      const btn = document.querySelector<HTMLButtonElement>('button[aria-label="+1 BPM"]');
+      if (!btn) throw new Error('Missing +1 BPM button');
+      for (let i = 0; i < 20; i += 1) btn.click();
+    });
+    await expect(bpmInput).toHaveValue('140');
+
+    // Same while playing
+    await page.getByTestId('metronome-toggle').click();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await page.evaluate(() => {
+      const btn = document.querySelector<HTMLButtonElement>('button[aria-label="+1 BPM"]');
+      if (!btn) throw new Error('Missing +1 BPM button');
+      for (let i = 0; i < 20; i += 1) btn.click();
+    });
+    await expect(bpmInput).toHaveValue('160');
+
+    // ±5 buttons and clamping at 300 and 20
+    await page.getByLabel('+5 BPM', { exact: true }).click();
+    await expect(bpmInput).toHaveValue('165');
+    await page.getByLabel('−5 BPM', { exact: true }).click();
+    await expect(bpmInput).toHaveValue('160');
+
+    await page.evaluate(() => {
+      const up5 = document.querySelector<HTMLButtonElement>('button[aria-label="+5 BPM"]');
+      for (let i = 0; i < 40; i += 1) up5?.click();
+    });
+    await expect(bpmInput).toHaveValue('300');
+
+    await page.evaluate(() => {
+      const dn5 = document.querySelector<HTMLButtonElement>('button[aria-label="−5 BPM"]');
+      for (let i = 0; i < 80; i += 1) dn5?.click();
+    });
+    await expect(bpmInput).toHaveValue('20');
+    await page.getByTestId('metronome-toggle').click();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'false');
+
+    // 2. BPM box: typing 1a2 0 gives 120; paste cases; Escape; empty; ↑/↓ with & without Shift
+    await bpmInput.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('1a2 0');
+    await expect(bpmInput).toHaveValue('120');
+    await page.keyboard.press('Enter');
+    await expect(bpmInput).toHaveValue('120');
+
+    const dispatchPaste = async (selector: string, text: string) => {
+      await page.evaluate(
+        ({ sel, val }) => {
+          const el = document.querySelector<HTMLInputElement>(sel);
+          if (!el) throw new Error(`Missing ${sel}`);
+          el.focus();
+          el.select();
+          const dt = new DataTransfer();
+          dt.setData('text/plain', val);
+          const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+          el.dispatchEvent(ev);
+        },
+        { sel: selector, val: text }
+      );
+    };
+
+    // Valid paste with spaces around digits
+    await dispatchPaste('[data-testid="metronome-bpm-input"]', ' 135 ');
+    await page.keyboard.press('Enter');
+    await expect(bpmInput).toHaveValue('135');
+
+    // Invalid pastes change nothing
+    for (const bad of ['1 20', '120 bpm', '12.5', '-5']) {
+      await dispatchPaste('[data-testid="metronome-bpm-input"]', bad);
+      await expect(bpmInput, `paste ${bad}`).toHaveValue('135');
+    }
+
+    // Escape restores old value
+    await bpmInput.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('99');
+    await page.keyboard.press('Escape');
+    await expect(bpmInput).toHaveValue('135');
+
+    // Empty restores old value
+    await bpmInput.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Enter');
+    await expect(bpmInput).toHaveValue('135');
+
+    // ↑/↓ inside BPM box (including after typing valid text)
+    await bpmInput.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('140');
+    await page.keyboard.press('ArrowUp');
+    await expect(bpmInput).toHaveValue('141');
+    await page.keyboard.press('Shift+ArrowUp');
+    await expect(bpmInput).toHaveValue('146');
+    await page.keyboard.press('Shift+ArrowDown');
+    await expect(bpmInput).toHaveValue('141');
+    await page.keyboard.press('ArrowDown');
+    await expect(bpmInput).toHaveValue('140');
+    await page.keyboard.press('Escape');
+
+    // Repeat typing & pasting in Speed Trainer Start field
+    await page.getByTestId('metronome-settings-toggle').click();
+    const popover = page.getByTestId('metronome-settings-panel');
+    await popover.getByRole('switch', { name: 'Speed trainer' }).click();
+    const trainerStart = popover.getByLabel('Start tempo BPM');
+    await trainerStart.click();
+    await page.keyboard.press('Control+a');
+    await page.keyboard.type('9x5 ');
+    await expect(trainerStart).toHaveValue('95');
+    await page.keyboard.press('Enter');
+    await expect(trainerStart).toHaveValue('95');
+    await dispatchPaste('input[aria-label="Start tempo BPM"]', ' 105 ');
+    await page.keyboard.press('Enter');
+    await expect(trainerStart).toHaveValue('105');
+    await dispatchPaste('input[aria-label="Start tempo BPM"]', '1 05');
+    await expect(trainerStart).toHaveValue('105');
+    await popover.getByRole('switch', { name: 'Speed trainer' }).click();
+    await page.getByTestId('metronome-settings-toggle').click();
+
+    // 3. ↑/↓ outside the box still changes tempo once per press
+    await page.getByTestId('empty-selection').click();
+    await page.keyboard.press('ArrowUp');
+    await expect(bpmInput).toHaveValue('141');
+    await page.keyboard.press('Shift+ArrowUp');
+    await expect(bpmInput).toHaveValue('146');
+
+    // 4. Quick changes while playing: saved practice record's last tempo matches bottom bar
+    await page.getByTestId('metronome-toggle').click();
+    await page.getByTestId('timer-toggle').click();
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
+    await page.evaluate(() => {
+      const btn = document.querySelector<HTMLButtonElement>('button[aria-label="+1 BPM"]');
+      for (let i = 0; i < 12; i += 1) btn?.click();
+    });
+    await expect(bpmInput).toHaveValue('158');
+    await page.waitForTimeout(1100);
+    await page.getByTestId('timer-stop').click();
+    await expect(page.getByTestId('practice-save-dialog')).toBeVisible();
+    await page.getByTestId('practice-save-confirm').click();
+    await expect(page.getByTestId('practice-save-dialog')).not.toBeVisible();
+
+    const savedRecords = await page.evaluate(async () => {
+      const cfg = await window.guitarToolbox.getAppConfig();
+      const opened = await window.guitarToolbox.openLibrary(cfg.libraryPath!, {
+        createIfMissing: false,
+      });
+      return opened.status === 'opened' ? opened.state.practiceRecords : [];
+    });
+    expect(savedRecords.length).toBeGreaterThan(0);
+    const lastSegs = savedRecords[savedRecords.length - 1]!.tempoSegments;
+    expect(lastSegs[lastSegs.length - 1]?.bpm).toBe(158);
+    await page.getByTestId('metronome-toggle').click();
+
+    // 5. Change tempo, close at once (within 300 ms debounce), reopen with no song selected: last tempo is back
+    await page.getByLabel('+5 BPM', { exact: true }).click();
+    await expect(bpmInput).toHaveValue('163');
+    await app.close();
+
+    app = await launchApp();
+    const page2 = await app.firstWindow();
+    await page2.waitForLoadState('domcontentloaded');
+    await expect(page2.getByTestId('empty-selection')).toBeVisible();
+    await expect(page2.getByTestId('metronome-bpm-input')).toHaveValue('163');
   } finally {
     await app.close();
     await fs.rm(tmpRoot, { recursive: true, force: true });
