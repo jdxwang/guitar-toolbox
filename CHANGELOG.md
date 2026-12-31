@@ -4,10 +4,14 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-31
+
 ### Fixed
 
 - Error messages across song editing, archiving, deleting, settings recovery, custom tunings, and practice history now strip internal IPC prefixes and error class names and use plain-language explanations for filesystem errors.
 - Failed practice retries now report their reason in the pending-practice banner, failed recovery or pending-practice loads show in the dismissible error banner, and a failed recovery save warns once until a save succeeds instead of failing silently.
+- If the app can't read its own settings at startup, the message now names `config.json`.
+- A damaged practice recovery file is now reported once and kept as a `.corrupt-…` backup.
 - Archiving a song while Save to song is still running no longer loses the saved key, tuning, or capo, and a custom tuning can no longer be deleted while it is being saved to a song.
 - Changing the PDF view right after opening a song is no longer undone when the song's remembered view loads.
 
@@ -189,7 +193,8 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.2...v0.5.0
 [0.4.2]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.0...v0.4.1
