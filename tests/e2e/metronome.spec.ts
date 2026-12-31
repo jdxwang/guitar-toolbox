@@ -683,7 +683,7 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
 
     // 2. BPM box: typing 1a2 0 gives 120; paste cases; Escape; empty; ↑/↓ with & without Shift
     await bpmInput.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('1a2 0');
     await expect(bpmInput).toHaveValue('120');
     await page.keyboard.press('Enter');
@@ -757,21 +757,21 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
 
     // Escape restores old value
     await bpmInput.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('99');
     await page.keyboard.press('Escape');
     await expect(bpmInput).toHaveValue('135');
 
     // Empty restores old value
     await bpmInput.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.press('Backspace');
     await page.keyboard.press('Enter');
     await expect(bpmInput).toHaveValue('135');
 
     // ↑/↓ inside BPM box (including after typing valid text)
     await bpmInput.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('140');
     await page.keyboard.press('ArrowUp');
     await expect(bpmInput).toHaveValue('141');
@@ -789,7 +789,7 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
     await popover.getByRole('switch', { name: 'Speed trainer' }).click();
     const trainerStart = popover.getByLabel('Trainer start BPM');
     await trainerStart.click();
-    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ControlOrMeta+a');
     await page.keyboard.type('9x5 ');
     await expect(trainerStart).toHaveValue('95');
     await page.keyboard.press('Enter');
