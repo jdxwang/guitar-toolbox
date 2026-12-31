@@ -599,4 +599,64 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
     ]);
     engine.destroy();
   });
+
+  it('flushes due trainer beats before reading BPM in stepBpm and setBpm', async () => {
+    const makeTrainerConfig = () => ({
+      ...createDefaultMetronomeConfig(),
+      bpm: 80,
+      timeSignature: { beats: 2, unit: 4 as const },
+      accents: ['accent' as const, 'normal' as const],
+      speedTrainer: {
+        enabled: true,
+        startBpm: 80,
+        endBpm: 120,
+        stepBpm: 5,
+        barsPerStep: 1,
+        endBehavior: 'hold' as const,
+      },
+    });
+
+    // Case A: stepBpm(+1) when trainer step 80 -> 85 is due but not yet shown -> 86
+    const stateA: Array<{ running: boolean; bpm: number }> = [];
+    const engineA = new MetronomeAudioEngine(makeTrainerConfig(), {
+      onBeat: vi.fn(),
+      onRunningChange: (running, bpm) => stateA.push({ running, bpm }),
+    });
+    await engineA.start(); // bar 1: 0.02, 0.77 (80 BPM); bar 2 beat 1: 1.52 (85 BPM)
+    advanceClock(1.45);
+    expect(engineA.getSnapshot().settings.bpm).toBe(80);
+
+    fakeNow = 1.525; // 1.52 beat is due, but not yet flushed
+    engineA.stepBpm(1);
+    expect(engineA.getSnapshot().settings.bpm).toBe(86);
+    expect(engineA.getActiveBpm()).toBe(86);
+    expect(stateA[stateA.length - 1]).toEqual({ running: true, bpm: 86 });
+    engineA.destroy();
+
+    // Case B: setBpm(80) in the same gap leaves settings, scheduler and timer all at 80
+    fakeNow = 0;
+    sources = [];
+    const stateB: Array<{ running: boolean; bpm: number }> = [];
+    const engineB = new MetronomeAudioEngine(makeTrainerConfig(), {
+      onBeat: vi.fn(),
+      onRunningChange: (running, bpm) => stateB.push({ running, bpm }),
+    });
+    await engineB.start();
+    advanceClock(1.45);
+    expect(engineB.getSnapshot().settings.bpm).toBe(80);
+
+    fakeNow = 1.525;
+    engineB.setBpm(80);
+    expect(engineB.getSnapshot().settings.bpm).toBe(80);
+    expect(engineB.getActiveBpm()).toBe(80);
+    expect(stateB[stateB.length - 1]).toEqual({ running: true, bpm: 80 });
+
+    // Confirm scheduler plays subsequent beats at 80 BPM (0.75 s spacing)
+    advanceClock(3.2);
+    const times = activeSources().map((s) => s.startTime!);
+    const afterChange = times.filter((t) => t > 1.53);
+    expect(afterChange.length).toBeGreaterThanOrEqual(2);
+    expect(afterChange[1]! - afterChange[0]!).toBeCloseTo(60 / 80, 3);
+    engineB.destroy();
+  });
 });
