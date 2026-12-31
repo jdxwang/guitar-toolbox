@@ -748,17 +748,17 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
     await page.getByTestId('metronome-settings-toggle').click();
     const popover = page.getByTestId('metronome-settings-panel');
     await popover.getByRole('switch', { name: 'Speed trainer' }).click();
-    const trainerStart = popover.getByLabel('Start tempo BPM');
+    const trainerStart = popover.getByLabel('Trainer start BPM');
     await trainerStart.click();
     await page.keyboard.press('Control+a');
     await page.keyboard.type('9x5 ');
     await expect(trainerStart).toHaveValue('95');
     await page.keyboard.press('Enter');
     await expect(trainerStart).toHaveValue('95');
-    await dispatchPaste('input[aria-label="Start tempo BPM"]', ' 105 ');
+    await dispatchPaste('input[aria-label="Trainer start BPM"]', ' 105 ');
     await page.keyboard.press('Enter');
     await expect(trainerStart).toHaveValue('105');
-    await dispatchPaste('input[aria-label="Start tempo BPM"]', '1 05');
+    await dispatchPaste('input[aria-label="Trainer start BPM"]', '1 05');
     await expect(trainerStart).toHaveValue('105');
     await popover.getByRole('switch', { name: 'Speed trainer' }).click();
     await page.getByTestId('metronome-settings-toggle').click();
@@ -781,9 +781,10 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
     await expect(bpmInput).toHaveValue('158');
     await page.waitForTimeout(1100);
     await page.getByTestId('timer-stop').click();
-    await expect(page.getByTestId('practice-save-dialog')).toBeVisible();
-    await page.getByTestId('practice-save-confirm').click();
-    await expect(page.getByTestId('practice-save-dialog')).not.toBeVisible();
+    const saveModal = page.getByTestId('practice-save-modal');
+    await expect(saveModal).toBeVisible();
+    await saveModal.getByRole('button', { name: /^Save/ }).click();
+    await expect(saveModal).not.toBeVisible();
 
     const savedRecords = await page.evaluate(async () => {
       const cfg = await window.guitarToolbox.getAppConfig();
