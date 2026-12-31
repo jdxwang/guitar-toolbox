@@ -260,6 +260,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const [viewState, setViewState] = useState<SongViewState>(DEFAULT_SONG_VIEW_STATE);
   const [stateLoaded, setStateLoaded] = useState(false);
+  // View changes made before the saved view state arrives, reapplied on top of it (null once loaded)
+  const earlyViewChangesRef = useRef<Array<(prev: SongViewState) => SongViewState> | null>([]);
   const [showSongInfo, setShowSongInfo] = useState(false);
   const [effectiveScale, setEffectiveScale] = useState<number>(1);
   const [renderCount, setRenderCount] = useState<number>(0);
@@ -372,9 +374,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, []);
 
+  const changeViewState = useCallback((change: (prev: SongViewState) => SongViewState) => {
+    earlyViewChangesRef.current?.push(change);
+    setViewState(change);
+  }, []);
+
   // Load persisted view state for this song (component is keyed by song.id)
   useEffect(() => {
     let active = true;
+    earlyViewChangesRef.current = [];
+    const applyLoaded = (loaded: SongViewState) => {
+      const earlyChanges = earlyViewChangesRef.current ?? [];
+      earlyViewChangesRef.current = null;
+      setViewState(earlyChanges.reduce((state, change) => change(state), loaded));
+      setStateLoaded(true);
+    };
     initialFitWidthSyncedRef.current = false;
     window.guitarToolbox
       .getSongViewState(song.id)
@@ -385,21 +399,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           if (saved.viewMode === 'fit-width') {
             pendingScrollPageRef.current = { page: normalized, relativeOffset: 0 };
           }
-          setViewState({
+          applyLoaded({
             page: normalized,
             zoom: saved.zoom,
             viewMode: saved.viewMode,
             zoomMode: saved.zoomMode ?? 'fit-page',
           });
         } else {
-          setViewState({ ...DEFAULT_SONG_VIEW_STATE, page: 1 });
+          applyLoaded({ ...DEFAULT_SONG_VIEW_STATE, page: 1 });
         }
-        setStateLoaded(true);
       })
       .catch(() => {
         if (!active) return;
-        setViewState({ ...DEFAULT_SONG_VIEW_STATE, page: 1 });
-        setStateLoaded(true);
+        applyLoaded({ ...DEFAULT_SONG_VIEW_STATE, page: 1 });
       });
     return () => {
       active = false;
@@ -753,7 +765,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const jumpToSongPage = useCallback(
     (targetSongPage: number) => {
       const clamped = clampSongPage(targetSongPage, totalPages);
-      setViewState((prev) => {
+      changeViewState((prev) => {
         if (prev.viewMode === 'fit-width') {
           pinnedScrollPageRef.current = clamped;
           scrollPageOffsetRef.current = 0;
@@ -765,7 +777,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         };
       });
     },
-    [totalPages, lockScrollToPage]
+    [totalPages, lockScrollToPage, changeViewState]
   );
 
   useEffect(() => {
@@ -775,7 +787,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const navigate = useCallback(
     (direction: -1 | 1) => {
-      setViewState((prev) => {
+      changeViewState((prev) => {
         const nextPage = stepSongPage(prev.page, totalPages, prev.viewMode, direction);
         if (nextPage === prev.page) return prev;
         if (prev.viewMode === 'fit-width') {
@@ -786,7 +798,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         return { ...prev, page: nextPage };
       });
     },
-    [totalPages, lockScrollToPage]
+    [totalPages, lockScrollToPage, changeViewState]
   );
 
   // Keyboard shortcuts: Right/PageDown (next), Left/PageUp (prev)
@@ -999,7 +1011,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   ]);
 
   const handleViewModeChange = (nextMode: PdfViewMode) => {
-    setViewState((prev) => {
+    changeViewState((prev) => {
       const nextPage = normalizePageForView(prev.page, totalPages, nextMode);
       if (nextMode === 'fit-width') {
         scrollPageOffsetRef.current = 0;
@@ -1024,7 +1036,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       captureCurrentPageOffset(viewState.page);
     }
     const nextZoom = stepZoom(currentScale, direction);
-    setViewState((prev) => ({
+    changeViewState((prev) => ({
       ...prev,
       zoomMode: 'custom',
       zoom: nextZoom,
@@ -1036,7 +1048,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     if (viewState.viewMode === 'fit-width') {
       captureCurrentPageOffset(viewState.page);
     }
-    setViewState((prev) => ({
+    changeViewState((prev) => ({
       ...prev,
       zoomMode: mode,
     }));
