@@ -370,8 +370,8 @@ describe('Phase 6: #38 MetronomeAudioEngine ignores stale BPM during rapid tempo
       rafCallback?.(fakeNow * 1000);
     }
 
-    // No stale BPM was ever pushed back over the user's target
-    expect(reportedBpms).toEqual([]);
+    // Every user step was reported straight away in order, and no stale BPM ever returned
+    expect(reportedBpms).toEqual(Array.from({ length: 45 }, (_, i) => 121 + i));
     engine.stop();
     expect(engine.getConfig().bpm).toBe(165);
   });

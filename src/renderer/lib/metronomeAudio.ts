@@ -1,6 +1,10 @@
 import {
   clampBpm,
+  getEffectiveBeatsPerBar,
   MetronomeScheduler,
+  normalizeAccents,
+  normalizeBeatUnit,
+  normalizeMetronomeConfig,
   type AccentSoundId,
   type BeatAccent,
   type ClickSoundId,
@@ -8,6 +12,7 @@ import {
   type MetronomeConfig,
   type ScheduledClick,
 } from '../../core/metronome';
+import { MAX_TIME_SIGNATURE_BEATS } from '../../core/constants';
 import type { TimeSignature } from '../../core/schemas';
 import {
   renderMetronomeSamples,
@@ -34,9 +39,15 @@ export interface VisualBeatState {
   beatUnit: MetronomeBeatUnit;
 }
 
+export interface MetronomeSnapshot {
+  settings: MetronomeConfig;
+  running: boolean;
+  visualBeat: VisualBeatState | null;
+}
+
 export interface MetronomeEngineCallbacks {
-  onBeat: (beat: VisualBeatState | null) => void;
-  onRunningChange: (running: boolean, activeBpm: number) => void;
+  onBeat?: (beat: VisualBeatState | null) => void;
+  onRunningChange?: (running: boolean, activeBpm: number) => void;
 }
 
 interface ScheduledAudioClick {
@@ -48,7 +59,17 @@ interface ScheduledAudioClick {
 
 export class MetronomeAudioEngine {
   private readonly scheduler: MetronomeScheduler;
-  private readonly callbacks: MetronomeEngineCallbacks;
+  private onBeatCallback: ((beat: VisualBeatState | null) => void) | null;
+  private onRunningChangeCallback: ((running: boolean, activeBpm: number) => void) | null;
+
+  private settings: MetronomeConfig;
+  private running = false;
+  private visualBeat: VisualBeatState | null = null;
+  private snapshot: MetronomeSnapshot;
+  private readonly listeners = new Set<() => void>();
+
+  private lastNotifiedRunning: boolean | null = null;
+  private lastNotifiedBpm: number | null = null;
 
   private audioCtx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -57,29 +78,72 @@ export class MetronomeAudioEngine {
   private fadingGains = new Set<{ gain: GainNode; timerId: number | null }>();
 
   private volume = 0.8;
-  private running = false;
   private runToken = 0;
   private startPromise: Promise<void> | null = null;
   private schedulerTimer: number | null = null;
   private rafId: number | null = null;
 
   private scheduledAudio: ScheduledAudioClick[] = [];
-  private visualQueue: Array<{ click: ScheduledClick; bpmVersion: number }> = [];
+  private visualQueue: ScheduledClick[] = [];
   private scheduledStopTime: number | null = null;
-  private lastReportedBpm: number | null = null;
-  private userBpmVersion = 0;
 
-  constructor(initialConfig: MetronomeConfig, callbacks: MetronomeEngineCallbacks) {
-    this.scheduler = new MetronomeScheduler(initialConfig);
-    this.callbacks = callbacks;
+  constructor(initialConfig: MetronomeConfig, callbacks?: MetronomeEngineCallbacks) {
+    this.settings = normalizeMetronomeConfig(initialConfig);
+    this.scheduler = new MetronomeScheduler(this.settings);
+    this.onBeatCallback = callbacks?.onBeat ?? null;
+    this.onRunningChangeCallback = callbacks?.onRunningChange ?? null;
+    this.snapshot = {
+      settings: this.settings,
+      running: false,
+      visualBeat: null,
+    };
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): MetronomeSnapshot => {
+    return this.snapshot;
+  };
+
+  setOnRunningChange(cb: ((running: boolean, activeBpm: number) => void) | null): void {
+    this.onRunningChangeCallback = cb;
   }
 
   isRunning(): boolean {
     return this.running;
   }
 
+  getActiveBpm(): number | null {
+    return this.running ? this.settings.bpm : null;
+  }
+
   getConfig(): MetronomeConfig {
-    return this.scheduler.getConfig();
+    return this.settings;
+  }
+
+  private emitSnapshot(): void {
+    this.snapshot = {
+      settings: this.settings,
+      running: this.running,
+      visualBeat: this.visualBeat,
+    };
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
+  private notifyRunningState(running: boolean, bpm: number): void {
+    if (running === this.lastNotifiedRunning && (!running || bpm === this.lastNotifiedBpm)) {
+      return;
+    }
+    this.lastNotifiedRunning = running;
+    this.lastNotifiedBpm = bpm;
+    this.onRunningChangeCallback?.(running, bpm);
   }
 
   setVolume(volume: number): void {
@@ -89,15 +153,25 @@ export class MetronomeAudioEngine {
     }
   }
 
+  stepBpm(delta: number): void {
+    this.setBpm(this.settings.bpm + delta);
+  }
+
   setBpm(bpm: number): void {
     const clamped = clampBpm(bpm);
+    const changed = clamped !== this.settings.bpm;
     this.mutateScheduler(() => {
       this.scheduler.setBpm(clamped);
-      if (this.running) {
-        this.userBpmVersion += 1;
-        this.lastReportedBpm = clamped;
+      if (changed) {
+        this.settings = { ...this.settings, bpm: clamped };
       }
     });
+    if (changed) {
+      this.emitSnapshot();
+      if (this.running) {
+        this.notifyRunningState(true, clamped);
+      }
+    }
   }
 
   setTimeSignature(
@@ -105,28 +179,64 @@ export class MetronomeAudioEngine {
     beatUnit?: MetronomeBeatUnit,
     accents?: readonly BeatAccent[]
   ): void {
+    const nextTs: TimeSignature = {
+      beats: Math.max(1, Math.min(MAX_TIME_SIGNATURE_BEATS, Math.round(ts.beats))),
+      unit: ts.unit,
+    };
+    const nextUnit = normalizeBeatUnit(nextTs, beatUnit ?? this.settings.beatUnit);
+    const nextBeats = getEffectiveBeatsPerBar(nextTs, nextUnit);
+    const nextAccents = normalizeAccents(nextBeats, accents ?? this.settings.accents);
+
     this.mutateScheduler(() => {
-      this.scheduler.setTimeSignature(ts, beatUnit, accents);
+      this.scheduler.setTimeSignature(nextTs, nextUnit, nextAccents);
+      this.settings = {
+        ...this.settings,
+        timeSignature: nextTs,
+        beatUnit: nextUnit,
+        accents: nextAccents,
+      };
     });
+    this.emitSnapshot();
   }
 
   updateOptions(patch: Parameters<MetronomeScheduler['updateOptions']>[0]): void {
     this.mutateScheduler(() => {
       this.scheduler.updateOptions(patch);
+      const next: MetronomeConfig = {
+        ...this.settings,
+        ...patch,
+        speedTrainer: patch.speedTrainer
+          ? { ...this.settings.speedTrainer, ...patch.speedTrainer }
+          : this.settings.speedTrainer,
+        mutedBars: patch.mutedBars
+          ? { ...this.settings.mutedBars, ...patch.mutedBars }
+          : this.settings.mutedBars,
+      };
+      const normalized = normalizeMetronomeConfig(next);
+      // Preserve accents past the current beat count when explicitly provided (e.g. while a signature change waits)
+      this.settings = patch.accents
+        ? { ...normalized, accents: [...patch.accents] }
+        : normalized;
     });
+    this.emitSnapshot();
   }
 
   applyConfig(config: MetronomeConfig): void {
+    const normalized = normalizeMetronomeConfig(config);
+    let effectiveBpm = normalized.bpm;
     this.mutateScheduler(() => {
-      this.scheduler.applyConfig(config);
-      if (this.running) {
-        const targetBpm = config.speedTrainer.enabled
-          ? clampBpm(config.speedTrainer.startBpm)
-          : clampBpm(config.bpm);
-        this.userBpmVersion += 1;
-        this.lastReportedBpm = targetBpm;
-      }
+      this.scheduler.applyConfig(normalized);
+      effectiveBpm =
+        this.running && normalized.speedTrainer.enabled
+          ? clampBpm(normalized.speedTrainer.startBpm)
+          : normalized.bpm;
+      this.settings =
+        effectiveBpm === normalized.bpm ? normalized : { ...normalized, bpm: effectiveBpm };
     });
+    this.emitSnapshot();
+    if (this.running) {
+      this.notifyRunningState(true, effectiveBpm);
+    }
   }
 
   private mutateScheduler(applyChange: () => void): void {
@@ -149,7 +259,7 @@ export class MetronomeAudioEngine {
   }
 
   private cancelQueuedAfter(now: number, keepCommittedGuard: boolean): void {
-    this.visualQueue = this.visualQueue.filter((item) => item.click.time <= now + 1e-9);
+    this.visualQueue = this.visualQueue.filter((click) => click.time <= now + 1e-9);
     this.scheduledStopTime = null;
 
     const cutoff = keepCommittedGuard ? now + COMMIT_GUARD_SEC : now;
@@ -228,15 +338,18 @@ export class MetronomeAudioEngine {
       this.scheduledAudio = [];
       this.visualQueue = [];
       this.scheduledStopTime = null;
-      this.userBpmVersion = 0;
+      this.visualBeat = null;
       this.running = true;
 
       const now = ctx.currentTime;
       const startTime = now + START_LEAD_SEC;
       this.scheduler.start(startTime);
       const activeBpm = this.scheduler.getActiveBpm();
-      this.lastReportedBpm = activeBpm;
-      this.callbacks.onRunningChange(true, activeBpm);
+      if (this.settings.bpm !== activeBpm) {
+        this.settings = { ...this.settings, bpm: activeBpm };
+      }
+      this.emitSnapshot();
+      this.notifyRunningState(true, activeBpm);
 
       // Schedule initial lookahead window immediately
       this.tickScheduler(now);
@@ -314,11 +427,10 @@ export class MetronomeAudioEngine {
     }
 
     this.running = false;
+    this.visualBeat = null;
     this.scheduledStopTime = null;
     this.scheduledAudio = [];
     this.visualQueue = [];
-    this.lastReportedBpm = null;
-    this.userBpmVersion = 0;
     this.scheduler.stop();
 
     if (this.schedulerTimer !== null) {
@@ -330,14 +442,19 @@ export class MetronomeAudioEngine {
       this.rafId = null;
     }
 
-    this.callbacks.onBeat(null);
-    this.callbacks.onRunningChange(false, this.scheduler.getActiveBpm());
+    this.onBeatCallback?.(null);
+    this.emitSnapshot();
+    this.notifyRunningState(false, this.settings.bpm);
   }
 
   destroy(): void {
     this.stop();
     for (const record of this.fadingGains) {
-      if (record.timerId !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      if (
+        record.timerId !== null &&
+        typeof window !== 'undefined' &&
+        typeof window.clearTimeout === 'function'
+      ) {
         window.clearTimeout(record.timerId);
       }
       try {
@@ -379,7 +496,7 @@ export class MetronomeAudioEngine {
         this.scheduleClickAudio(click, config.clickSound, config.accentSound);
       }
       if (!click.isSubdivision) {
-        this.visualQueue.push({ click, bpmVersion: this.userBpmVersion });
+        this.visualQueue.push(click);
       }
     }
 
@@ -398,32 +515,37 @@ export class MetronomeAudioEngine {
   }
 
   private flushDueVisuals(now: number, leadSec: number): void {
-    let latestDue: { click: ScheduledClick; bpmVersion: number } | null = null;
+    let latestDue: ScheduledClick | null = null;
     while (this.visualQueue.length > 0) {
       const head = this.visualQueue[0];
-      if (!head || head.click.time > now + leadSec) {
+      if (!head || head.time > now + leadSec) {
         break;
       }
       latestDue = this.visualQueue.shift() ?? null;
     }
 
     if (latestDue) {
-      const { click, bpmVersion } = latestDue;
-      if (bpmVersion === this.userBpmVersion && this.lastReportedBpm !== click.bpm) {
-        this.lastReportedBpm = click.bpm;
-        this.callbacks.onRunningChange(true, click.bpm);
+      const bpmChanged = latestDue.bpm !== this.settings.bpm;
+      if (bpmChanged) {
+        this.settings = { ...this.settings, bpm: latestDue.bpm };
       }
-      this.callbacks.onBeat({
-        barNumber: click.barNumber,
-        isCountIn: click.isCountIn,
-        beatIndex: click.beatIndex,
-        beatsInBar: click.beatsInBar,
-        isMutedBar: click.isMutedBar,
-        accent: click.accent,
-        bpm: click.bpm,
-        timeSignature: click.timeSignature,
-        beatUnit: click.beatUnit,
-      });
+      const nextVisual: VisualBeatState = {
+        barNumber: latestDue.barNumber,
+        isCountIn: latestDue.isCountIn,
+        beatIndex: latestDue.beatIndex,
+        beatsInBar: latestDue.beatsInBar,
+        isMutedBar: latestDue.isMutedBar,
+        accent: latestDue.accent,
+        bpm: latestDue.bpm,
+        timeSignature: latestDue.timeSignature,
+        beatUnit: latestDue.beatUnit,
+      };
+      this.visualBeat = nextVisual;
+      this.onBeatCallback?.(nextVisual);
+      this.emitSnapshot();
+      if (bpmChanged) {
+        this.notifyRunningState(true, latestDue.bpm);
+      }
     }
   }
 

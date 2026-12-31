@@ -17,6 +17,7 @@ interface MetronomeBarProps {
   settingsButtonRef?: React.RefObject<HTMLButtonElement | null>;
   onToggleRunning: () => void;
   onChangeBpm: (bpm: number) => void;
+  onStepBpm: (delta: number) => void;
   onChangeAccents: (accents: BeatAccent[]) => void;
   onTapTempo: () => void;
   onToggleSettings: () => void;
@@ -38,6 +39,7 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
   settingsButtonRef,
   onToggleRunning,
   onChangeBpm,
+  onStepBpm,
   onChangeAccents,
   onTapTempo,
   onToggleSettings,
@@ -113,7 +115,7 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
         <button
           type="button"
           className="btn btn-icon metronome-step"
-          onClick={() => onChangeBpm(clampBpm(config.bpm - 1))}
+          onClick={() => onStepBpm(-1)}
           aria-label="Decrease tempo"
           title="Decrease tempo (Down, Shift+Down for -5)"
         >
@@ -158,7 +160,7 @@ export const MetronomeBar: React.FC<MetronomeBarProps> = ({
         <button
           type="button"
           className="btn btn-icon metronome-step"
-          onClick={() => onChangeBpm(clampBpm(config.bpm + 1))}
+          onClick={() => onStepBpm(1)}
           aria-label="Increase tempo"
           title="Increase tempo (Up, Shift+Up for +5)"
         >
