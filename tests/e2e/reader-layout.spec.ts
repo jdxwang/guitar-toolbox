@@ -462,6 +462,53 @@ test('Scroll view fixes (items 18-21): keeps page on switch/reopen, tracks tall 
     });
     await expect(page2.getByTestId('page-indicator')).toHaveText('6 / 6');
 
+    // Scrolling back to the top at low zoom (where page 1 ends above the 35% line) shows page 1
+    await page2.setViewportSize({ width: 1280, height: 960 });
+    for (let i = 0; i < 6; i += 1) {
+      const txt = await page2.getByTestId('zoom-readout').textContent();
+      if (txt === '25%') break;
+      await page2.getByRole('button', { name: 'Zoom out' }).click();
+    }
+    await expect(page2.getByTestId('zoom-readout')).toHaveText('25%');
+    await page2.waitForTimeout(250);
+
+    // Scroll down first, then back to the top
+    await page2.locator('.pdf-stage').evaluate((stage) => {
+      stage.dispatchEvent(new Event('wheel'));
+      stage.scrollTop = stage.scrollHeight;
+    });
+    await expect(page2.getByTestId('page-indicator')).toHaveText('6 / 6');
+
+    const topPrecondition = await page2.locator('.pdf-stage').evaluate((stage) => {
+      stage.dispatchEvent(new Event('wheel'));
+      stage.scrollTop = 0;
+      const stageRect = stage.getBoundingClientRect();
+      const firstSlot = stage.querySelector('[data-song-page="1"]') as HTMLElement;
+      const firstRect = firstSlot.getBoundingClientRect();
+      return {
+        firstBottom: firstRect.bottom - stageRect.top,
+        anchorLine: stageRect.height * 0.35,
+        maxScroll: stage.scrollHeight - stage.clientHeight,
+      };
+    });
+    expect(topPrecondition.maxScroll).toBeGreaterThan(0);
+    expect(topPrecondition.firstBottom).toBeLessThan(topPrecondition.anchorLine);
+
+    await expect(page2.getByTestId('page-indicator')).toHaveText('1 / 6');
+    await page2.keyboard.press('ArrowRight');
+    await expect(page2.getByTestId('page-indicator')).toHaveText('2 / 6');
+
+    // Restore viewport and scroll to bottom so Issue 2 starts from page 6 -> 5 at 50% zoom
+    await page2.setViewportSize({ width: 1280, height: 800 });
+    await page2.getByRole('button', { name: 'Zoom in' }).click();
+    await expect(page2.getByTestId('zoom-readout')).toHaveText('50%');
+    await page2.waitForTimeout(250);
+    await page2.locator('.pdf-stage').evaluate((stage) => {
+      stage.dispatchEvent(new Event('wheel'));
+      stage.scrollTop = stage.scrollHeight;
+    });
+    await expect(page2.getByTestId('page-indicator')).toHaveText('6 / 6');
+
     // Issue 2 & Issue 4: Navigate to page 5, wait for save, test delayed load (>600ms) and Retry
     await page2.keyboard.press('ArrowLeft');
     await expect(page2.getByTestId('page-indicator')).toHaveText('5 / 6');

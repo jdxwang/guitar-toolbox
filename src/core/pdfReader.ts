@@ -149,6 +149,8 @@ export interface ScrollPageMetric {
 }
 
 export interface PickActiveScrollPageOptions {
+  /** True when the scroll container is scrolled to its top edge. */
+  atTop?: boolean;
   /** True when the scroll container is scrolled to its bottom edge. */
   atBottom?: boolean;
   /** Current scrollTop of the scroll container. */
@@ -170,13 +172,17 @@ export function pickActiveScrollPage(
 ): number | null {
   if (pages.length === 0) return null;
 
-  const { atBottom = false, scrollTop = 0, pinnedPage = null } = options;
+  const { atTop = false, atBottom = false, scrollTop = 0, pinnedPage = null } = options;
 
   if (pinnedPage != null) {
     const pinned = pages.find((p) => p.page === pinnedPage);
     if (pinned && pinned.bottom > 0 && pinned.top < viewportHeight) {
       return pinned.page;
     }
+  }
+
+  if (atTop) {
+    return pages[0]!.page;
   }
 
   if (atBottom && scrollTop > 0) {

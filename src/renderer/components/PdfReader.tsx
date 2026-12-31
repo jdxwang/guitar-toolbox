@@ -668,8 +668,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         }
       }
 
+      const atTop = stage.scrollTop <= 1;
       const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 2;
       const active = pickActiveScrollPage(metrics, stageRect.height, {
+        atTop,
         atBottom,
         scrollTop: stage.scrollTop,
         pinnedPage: pinnedScrollPageRef.current,
