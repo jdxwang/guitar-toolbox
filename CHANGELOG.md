@@ -4,6 +4,15 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Fixed
+
+- Stopping the metronome mid-bar now applies pending tempo, time signature, and beat-accent changes instead of discarding them.
+- Holding `↑` or `↓` while the metronome is playing no longer loses tempo steps to earlier scheduled beats, and the practice timer records the right tempo.
+- Holding `Space`, `T`, `L`, or `F` now toggles once instead of repeating rapidly, while holding `↑` or `↓` still steps tempo continuously.
+- Importing restricted PDFs that open without a password now counts pages using `pdf.js` instead of failing, while password-protected PDFs are still rejected with a clear message.
+- **Save to song** on the fretboard now writes only the fields you changed (leaving unset keys and tunings unset unless you explicitly choose them, including saving E natural minor to a song without a key).
+- Negative values such as `-2` can now be typed into a custom tuning's Written shift field, and clearing the song editor's page or capo fields no longer leaves a leading zero.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
