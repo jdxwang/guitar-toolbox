@@ -82,7 +82,12 @@ export const NumericInput: React.FC<NumericInputProps> = ({
       }}
       onDrop={(e) => {
         e.preventDefault();
-        applyInsertedText(e.currentTarget, e.dataTransfer.getData('text'));
+        if (disabled) return;
+        const trimmed = e.dataTransfer.getData('text').trim();
+        if (/^\d+$/.test(trimmed)) {
+          setDraft(trimmed);
+          e.currentTarget.focus();
+        }
       }}
       onBlur={() => {
         if (skipNextBlurRef.current) {
