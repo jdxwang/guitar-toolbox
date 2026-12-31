@@ -716,6 +716,45 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
       await expect(bpmInput, `paste ${bad}`).toHaveValue('135');
     }
 
+    // Drop on unfocused BPM box: invalid drop changes nothing; valid drop replaces value, focuses, and saves on blur
+    const dispatchDrop = async (selector: string, text: string) => {
+      await page.evaluate(
+        ({ sel, val }) => {
+          const el = document.querySelector<HTMLInputElement>(sel);
+          if (!el) throw new Error(`Missing ${sel}`);
+          const dt = new DataTransfer();
+          dt.setData('text/plain', val);
+          const ev = new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true });
+          el.dispatchEvent(ev);
+        },
+        { sel: selector, val: text }
+      );
+    };
+
+    await page.getByTestId('empty-selection').click();
+    await expect(bpmInput).not.toBeFocused();
+    await dispatchDrop('[data-testid="metronome-bpm-input"]', '1 20');
+    await expect(bpmInput).toHaveValue('135');
+    await expect(bpmInput).not.toBeFocused();
+
+    await dispatchDrop('[data-testid="metronome-bpm-input"]', '120');
+    await expect(bpmInput).toHaveValue('120');
+    await expect(bpmInput).toBeFocused();
+    // Leaving the field saves 120 (verify by stepping +1 -> 121)
+    await page.getByTestId('empty-selection').click();
+    await expect(bpmInput).toHaveValue('120');
+    await page.keyboard.press('ArrowUp');
+    await expect(bpmInput).toHaveValue('121');
+
+    // Drop + Escape restores old value, drop + Enter saves new value (restore 135 for following checks)
+    await dispatchDrop('[data-testid="metronome-bpm-input"]', '99');
+    await expect(bpmInput).toHaveValue('99');
+    await page.keyboard.press('Escape');
+    await expect(bpmInput).toHaveValue('121');
+    await dispatchDrop('[data-testid="metronome-bpm-input"]', ' 135 ');
+    await page.keyboard.press('Enter');
+    await expect(bpmInput).toHaveValue('135');
+
     // Escape restores old value
     await bpmInput.click();
     await page.keyboard.press('Control+a');
