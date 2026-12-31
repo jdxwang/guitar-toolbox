@@ -271,7 +271,7 @@ export const FretboardDrawer: React.FC<FretboardDrawerProps> = ({
       setCustomShiftText('0');
       setCustomError(null);
     } catch (err) {
-      setCustomError(err instanceof Error ? err.message : 'Could not save custom tuning.');
+      setCustomError(formatUserError(err, 'Could not save custom tuning.'));
     } finally {
       setSaving(false);
     }

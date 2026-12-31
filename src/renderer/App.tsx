@@ -199,6 +199,7 @@ export const App: React.FC = () => {
   >(() => {});
   const applySongToFretboardRef = useRef<(song: SongRecord) => void>(() => {});
   const persistRecoveryNowRef = useRef<(lib: LibraryState | null) => void>(() => {});
+  const recoverySaveFailedRef = useRef(false);
   const autoStartTimerOnMetronomeRef = useRef<(bpm: number) => void>(() => {});
 
   const {
@@ -282,21 +283,25 @@ export const App: React.FC = () => {
   }, []);
 
   const handleRetryPendingPractice = useCallback(async () => {
-    const res = await window.guitarToolbox.flushPendingPractice();
-    applyPendingStatus(res);
-    setPendingPracticeError(res.errorMessage ?? null);
-    if (res.flushedCount > 0 && res.practiceRecords) {
-      setLibrary((prev) =>
-        prev
-          ? {
-              ...prev,
-              practiceRecords: res.practiceRecords ?? prev.practiceRecords,
-              lastPractisedBpmBySongId:
-                res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
-              songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
-            }
-          : prev
-      );
+    try {
+      const res = await window.guitarToolbox.flushPendingPractice();
+      applyPendingStatus(res);
+      setPendingPracticeError(res.errorMessage ?? null);
+      if (res.flushedCount > 0 && res.practiceRecords) {
+        setLibrary((prev) =>
+          prev
+            ? {
+                ...prev,
+                practiceRecords: res.practiceRecords ?? prev.practiceRecords,
+                lastPractisedBpmBySongId:
+                  res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
+                songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
+              }
+            : prev
+        );
+      }
+    } catch (err) {
+      setPendingPracticeError(formatUserError(err, 'Could not retry saving pending practice.'));
     }
   }, [applyPendingStatus]);
 
@@ -354,7 +359,9 @@ export const App: React.FC = () => {
             }
             setRecoveryPrompt(snap);
           })
-          .catch(() => {});
+          .catch((err) => {
+            setActionError(formatUserError(err, 'Could not load practice recovery data.'));
+          });
       }
       void window.guitarToolbox
         .getPendingPracticeStatus()
@@ -362,7 +369,9 @@ export const App: React.FC = () => {
           applyPendingStatus(status);
           if (status.pendingCount > 0) await handleRetryPendingPractice();
         })
-        .catch(() => {});
+        .catch((err) => {
+          setActionError(formatUserError(err, 'Could not load pending practice records.'));
+        });
       return;
     }
     // With a library open, the welcome screen is hidden, so use the banner instead
@@ -474,7 +483,7 @@ export const App: React.FC = () => {
         }
       } catch (err) {
         if (active) {
-          setOpenError(err instanceof Error ? err.message : 'Failed to load configuration.');
+          setOpenError(formatUserError(err, 'Failed to load configuration.'));
         }
       } finally {
         if (active) setInitializing(false);
@@ -504,7 +513,19 @@ export const App: React.FC = () => {
     if (!lib) return;
     const snap = timerEngineRef.current.exportRecoverySnapshot(toLibraryRef(lib), Date.now());
     if (snap) {
-      void window.guitarToolbox.saveRecoverySnapshot(snap).catch(() => {});
+      void window.guitarToolbox
+        .saveRecoverySnapshot(snap)
+        .then(() => {
+          recoverySaveFailedRef.current = false;
+        })
+        .catch(() => {
+          if (!recoverySaveFailedRef.current) {
+            recoverySaveFailedRef.current = true;
+            setActionError(
+              "Your practice session can't be backed up on this computer. Save it before closing the app."
+            );
+          }
+        });
     }
   }, []);
 
@@ -1037,7 +1058,7 @@ export const App: React.FC = () => {
       setLibrary(nextState);
       setConfirmResetSettings(false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not reload settings.json.');
+      setActionError(formatUserError(err, 'Could not reload settings.json.'));
     }
   };
 
@@ -1048,14 +1069,14 @@ export const App: React.FC = () => {
       setLibrary(nextState);
       setConfirmResetSettings(false);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not reset settings.json.');
+      setActionError(formatUserError(err, 'Could not reset settings.json.'));
     }
   };
 
-  const handleToggleTheme = async () => {
+  const handleToggleTheme = () => {
     const next = theme === 'light' ? 'dark' : 'light';
     setTheme(next);
-    await window.guitarToolbox.setTheme(next);
+    void window.guitarToolbox.setTheme(next).catch(() => {});
   };
 
   /** Opens the song editor without a message left over from an earlier import. */
@@ -1164,7 +1185,7 @@ export const App: React.FC = () => {
           : prev
       );
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not update archive status.');
+      setActionError(formatUserError(err, 'Could not update archive status.'));
     }
   };
 
@@ -1205,7 +1226,7 @@ export const App: React.FC = () => {
       }
       setDeleteConfirmSong(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not delete song.');
+      setActionError(formatUserError(err, 'Could not delete song.'));
       setDeleteConfirmSong(null);
     }
   };
@@ -1278,7 +1299,10 @@ export const App: React.FC = () => {
   ]);
 
   const handleToggleFullScreen = () => {
-    void window.guitarToolbox.setFullScreen(!isFullScreen).then(setIsFullScreen);
+    void window.guitarToolbox
+      .setFullScreen(!isFullScreen)
+      .then(setIsFullScreen)
+      .catch(() => {});
   };
 
   const handleRegisterJump = useCallback((fn: ((songPage: number) => void) | null) => {

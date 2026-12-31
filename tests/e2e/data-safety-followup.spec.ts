@@ -658,7 +658,9 @@ test('An unreadable config still opens a window, and is neither replaced nor for
     await makeFileUnreadable(configPath);
     ({ app, page } = await launch());
     await expect(page.getByLabel('Or enter a library folder path')).toBeVisible();
-    await expect(page.getByRole('alert')).toContainText('config.json');
+    await expect(page.getByRole('alert')).toContainText(
+      "You don't have permission to write to this folder."
+    );
 
     // Saving a preference must fail rather than replace the file with defaults
     const saveResult = await page.evaluate(() =>
@@ -739,6 +741,142 @@ test('Reopening the library moves a running timer to the remembered song it rest
   } finally {
     await app.close().catch(() => {});
     await restoreFolderAccess(songsDir).catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Failed archive/delete, failed Retry Now, and repeated recovery save failures show clean messages', async () => {
+  const { tmpRoot, libraryDir, launch } = await createHarness('phase8-errors');
+  const pdfPath = path.join(tmpRoot, 'Errors.pdf');
+  await createPdf(pdfPath, 'Errors');
+  const { app, page } = await launch();
+  const pageErrors: Error[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err));
+
+  try {
+    await createLibrary(page, libraryDir);
+    await addSongs(page, pdfPath, ['Error Test Song']);
+
+    // 1. Failed archive shows a plain-language message without IPC wrapper
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('song:setArchived');
+      ipcMain.handle('song:setArchived', () => {
+        throw new Error("EACCES: permission denied, open 'song.json'");
+      });
+    });
+
+    const songRow = page.locator('.song-row', { hasText: 'Error Test Song' });
+    await songRow.click({ button: 'right' });
+    await songRow.getByRole('button', { name: 'Archive', exact: true }).click();
+
+    const errorBanner = page.getByTestId('action-error-banner');
+    await expect(errorBanner).toBeVisible();
+    await expect(errorBanner).toContainText("You don't have permission to write to this folder.");
+    await expect(errorBanner).not.toContainText('Error invoking remote method');
+    await errorBanner.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(errorBanner).not.toBeVisible();
+
+    // 2. Failed delete strips a custom error class name
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('song:delete');
+      ipcMain.handle('song:delete', () => {
+        const err = new Error('The song file could not be removed.');
+        err.name = 'CustomStorageError';
+        throw err;
+      });
+    });
+
+    await songRow.click({ button: 'right' });
+    await songRow.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Delete Song' })
+      .getByRole('button', { name: 'Delete Permanently' })
+      .click();
+
+    await expect(errorBanner).toBeVisible();
+    await expect(errorBanner).toContainText('The song file could not be removed.');
+    await expect(errorBanner).not.toContainText('Error invoking remote method');
+    await expect(errorBanner).not.toContainText('CustomStorageError:');
+    await errorBanner.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(errorBanner).not.toBeVisible();
+
+    // 3. "Retry Now" shows a clean message when flushPendingPractice itself rejects
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('practice:saveRecords');
+      ipcMain.handle('practice:saveRecords', () => ({
+        status: 'queued',
+        pendingCount: 1,
+        conflicts: [],
+        errorMessage: 'Library folder unreachable.',
+      }));
+      ipcMain.removeHandler('practice:flushPending');
+      ipcMain.handle('practice:flushPending', () => {
+        throw new Error('EIO: i/o error, write');
+      });
+    });
+
+    await page.getByTestId('timer-toggle').click();
+    await page.waitForTimeout(1100);
+    await page.getByTestId('timer-stop').click();
+    await page.getByTestId('practice-save-modal').getByRole('button', { name: 'Save' }).click();
+
+    const pendingBanner = page.getByTestId('pending-practice-banner');
+    await expect(pendingBanner).toBeVisible();
+    await pendingBanner.getByRole('button', { name: 'Retry Now' }).click();
+    await expect(pendingBanner).toContainText(
+      'The drive reported a read or write error. Check the drive connection and try again.'
+    );
+    await expect(pendingBanner).not.toContainText('Error invoking remote method');
+
+    // 4. Failed recovery save shows once, stays quiet on repeated failures, and reports again after a success
+    await app.evaluate(({ ipcMain }) => {
+      const state = { shouldFail: true, calls: 0 };
+      (globalThis as Record<string, unknown>).__phase8RecoveryState = state;
+      ipcMain.removeHandler('practice:saveRecovery');
+      ipcMain.handle('practice:saveRecovery', () => {
+        state.calls += 1;
+        if (state.shouldFail) {
+          throw new Error('ENOSPC: no space left on device');
+        }
+      });
+    });
+
+    await page.getByTestId('timer-toggle').click();
+    await expect(errorBanner).toBeVisible();
+    await expect(errorBanner).toContainText(
+      "Your practice session can't be backed up on this computer. Save it before closing the app."
+    );
+    await errorBanner.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(errorBanner).not.toBeVisible();
+
+    // Pause and resume triggers two more failed recovery saves, but the banner does not reappear
+    await page.getByTestId('timer-toggle').click();
+    await page.getByTestId('timer-toggle').click();
+    await expect
+      .poll(() =>
+        app.evaluate(
+          () => ((globalThis as Record<string, unknown>).__phase8RecoveryState as { calls: number }).calls
+        )
+      )
+      .toBeGreaterThanOrEqual(3);
+    await expect(errorBanner).not.toBeVisible();
+
+    // After a recovery save succeeds, a later failure shows the banner again
+    await app.evaluate(() => {
+      ((globalThis as Record<string, unknown>).__phase8RecoveryState as { shouldFail: boolean }).shouldFail =
+        false;
+    });
+    await page.getByTestId('timer-toggle').click(); // pause -> succeeds
+    await app.evaluate(() => {
+      ((globalThis as Record<string, unknown>).__phase8RecoveryState as { shouldFail: boolean }).shouldFail =
+        true;
+    });
+    await page.getByTestId('timer-toggle').click(); // resume -> fails again
+    await expect(errorBanner).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  } finally {
+    await app.close().catch(() => {});
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });

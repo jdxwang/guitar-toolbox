@@ -6,6 +6,7 @@ import {
   TONICS,
   type TimeSignatureUnit,
 } from '../../core/constants';
+import { formatUserError } from '../../core/errorFormat';
 import type { CreateSongInput, UpdateSongInput } from '../../core/ipc';
 import { getAllTunings } from '../../core/musicTheory';
 import type { CustomTuning, DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
@@ -431,7 +432,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save song.');
+      setError(formatUserError(err, 'Failed to save song.'));
     } finally {
       setSaving(false);
     }
