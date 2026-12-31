@@ -137,8 +137,8 @@ export class MetronomeAudioEngine {
     }
   }
 
-  private notifyRunningState(running: boolean, bpm: number): void {
-    if (running === this.lastNotifiedRunning && (!running || bpm === this.lastNotifiedBpm)) {
+  private notifyRunningState(running: boolean, bpm: number, force = false): void {
+    if (!force && running === this.lastNotifiedRunning && (!running || bpm === this.lastNotifiedBpm)) {
       return;
     }
     this.lastNotifiedRunning = running;
@@ -344,6 +344,9 @@ export class MetronomeAudioEngine {
           this.samples = rendered;
         } catch (err) {
           console.error('Failed to render metronome samples:', err);
+          if (token === this.runToken && this.audioCtx === ctx) {
+            this.notifyRunningState(false, this.settings.bpm, true);
+          }
           return;
         }
       }
