@@ -161,3 +161,91 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Archiving and deleting a tuning while Save to song is still running keeps the tuning', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-fretboard-overlap-'));
+  const pdfPath = path.join(tmpRoot, 'Song.pdf');
+  await createTestPdf(pdfPath, 6);
+
+  const app = await electron.launch({
+    args: [path.resolve('.')],
+    env: {
+      ...process.env,
+      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
+    },
+  });
+
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByLabel('Or enter a library folder path').fill(path.join(tmpRoot, 'Library'));
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+    await page.evaluate(async (srcPdf) => {
+      const api = window.guitarToolbox;
+      const imported = await api.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await api.createSong({
+        title: 'Overlap Song',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 6 },
+        ],
+        capo: 0,
+        sections: [],
+        notes: '',
+      });
+      await api.reloadLibrary();
+    }, pdfPath);
+    await page.reload();
+
+    await page.getByTestId('song-list').getByText('Overlap Song').click();
+    await page.getByTestId('fretboard-toggle').click();
+    await page.getByTestId('fretboard-more').click();
+    await page.getByRole('button', { name: '+ Tuning' }).click();
+    await page.getByLabel('Custom tuning name').fill('Open C');
+    await page.getByLabel('Custom tuning notes').fill('C G C G C E');
+    await page.getByRole('button', { name: 'Save Tuning' }).click();
+    await expect(page.getByRole('button', { name: 'Delete tuning' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Hold the save back until the song is archived and the delete prompt is open
+    await app.evaluate(({ ipcMain }) => {
+      type Handler = (...args: unknown[]) => unknown;
+      const original = (
+        ipcMain as unknown as { _invokeHandlers: Map<string, Handler> }
+      )._invokeHandlers.get('song:update')!;
+      const g = globalThis as unknown as { releaseSongUpdate: () => void };
+      const released = new Promise<void>((resolve) => {
+        g.releaseSongUpdate = resolve;
+      });
+      ipcMain.removeHandler('song:update');
+      ipcMain.handle('song:update', async (...args) => {
+        await released;
+        return original(...args);
+      });
+    });
+
+    await page.getByTestId('fretboard-save-to-song').click();
+    const row = page.locator('.song-row').filter({ hasText: 'Overlap Song' });
+    await row.getByRole('button', { name: 'Song actions' }).click();
+    await page.locator('.action-menu:popover-open').getByRole('button', { name: 'Archive' }).click();
+    await expect(row).toHaveCount(0);
+    await page.getByTestId('fretboard-more').click();
+    await page.getByRole('button', { name: 'Delete tuning' }).click();
+    await expect(page.getByTestId('delete-tuning-modal')).toBeVisible();
+    await app.evaluate(() =>
+      (globalThis as unknown as { releaseSongUpdate: () => void }).releaseSongUpdate()
+    );
+
+    const inUse = page.getByTestId('tuning-in-use-modal');
+    await expect(inUse).toContainText('Overlap Song (Archived)');
+    await expect(page.getByTestId('delete-tuning-modal')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(inUse).not.toBeVisible();
+  } finally {
+    await app.close().catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
