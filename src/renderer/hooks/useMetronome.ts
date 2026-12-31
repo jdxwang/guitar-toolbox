@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { LibraryState } from '../../core/ipc';
 import {
   clampBpm,
@@ -25,7 +25,7 @@ import type {
   TimeSignature,
 } from '../../core/schemas';
 import type { MetronomePopoverHandle } from '../components/MetronomePopover';
-import { MetronomeAudioEngine, type VisualBeatState } from '../lib/metronomeAudio';
+import { MetronomeAudioEngine } from '../lib/metronomeAudio';
 
 export interface UseMetronomeOptions {
   libraryRef: React.RefObject<LibraryState | null>;
@@ -42,33 +42,21 @@ export function useMetronome({
   onMetronomeStateChange,
   onBeforeMetronomeStart,
 }: UseMetronomeOptions) {
-  const [metronomeConfig, setMetronomeConfigState] = useState<MetronomeConfig>(() =>
-    createDefaultMetronomeConfig()
-  );
-  const metronomeConfigRef = useRef<MetronomeConfig>(metronomeConfig);
-  const setMetronomeConfig = useCallback(
-    (updater: MetronomeConfig | ((prev: MetronomeConfig) => MetronomeConfig)) => {
-      const next =
-        typeof updater === 'function' ? updater(metronomeConfigRef.current) : updater;
-      metronomeConfigRef.current = next;
-      setMetronomeConfigState(next);
-    },
-    []
-  );
+  const [engine] = useState(() => new MetronomeAudioEngine(createDefaultMetronomeConfig()));
 
-  const [metronomeRunning, setMetronomeRunning] = useState(false);
-  const [visualBeat, setVisualBeat] = useState<VisualBeatState | null>(null);
+  const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
+  const metronomeConfig = snapshot.settings;
+  const metronomeRunning = snapshot.running;
+  const visualBeat = snapshot.visualBeat;
+
   const [metronomePanelOpen, setMetronomePanelOpen] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
   const [volume, setVolume] = useState(0.8);
 
   const metronomePopoverRef = useRef<MetronomePopoverHandle | null>(null);
   const metronomeSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
-  const engineRef = useRef<MetronomeAudioEngine | null>(null);
   const tapTrackerRef = useRef<TapTempoTracker>(new TapTempoTracker());
   const volumeSaveTimerRef = useRef<number | null>(null);
-  const metronomeRunningRef = useRef(false);
-  const metronomeBpmRef = useRef(metronomeConfig.bpm);
 
   const onMetronomeStateChangeRef = useRef(onMetronomeStateChange);
   const onBeforeMetronomeStartRef = useRef(onBeforeMetronomeStart);
@@ -78,56 +66,37 @@ export function useMetronome({
   }, [onMetronomeStateChange, onBeforeMetronomeStart]);
 
   useEffect(() => {
-    metronomeRunningRef.current = metronomeRunning;
-  }, [metronomeRunning]);
-
-  useEffect(() => {
-    metronomeBpmRef.current = metronomeConfig.bpm;
-  }, [metronomeConfig.bpm]);
-
-  useEffect(() => {
     if (!configLoadedRef.current) return;
     void window.guitarToolbox.setMetronomeSetup(metronomeConfig).catch(() => {});
   }, [metronomeConfig, configLoadedRef]);
 
-  // Initialize Web Audio metronome engine once
   useEffect(() => {
-    const engine = new MetronomeAudioEngine(createDefaultMetronomeConfig(), {
-      onBeat: (beat) => {
-        setVisualBeat(beat);
-      },
-      onRunningChange: (running, activeBpm) => {
-        metronomeRunningRef.current = running;
-        metronomeBpmRef.current = activeBpm;
-        onMetronomeStateChangeRef.current(running, activeBpm);
-        setMetronomeRunning(running);
-        setMetronomeConfig((prev) =>
-          prev.bpm === activeBpm ? prev : { ...prev, bpm: activeBpm }
-        );
-      },
+    engine.setOnRunningChange((running, activeBpm) => {
+      onMetronomeStateChangeRef.current(running, activeBpm);
     });
-    engineRef.current = engine;
     return () => {
       if (volumeSaveTimerRef.current !== null) {
         window.clearTimeout(volumeSaveTimerRef.current);
         volumeSaveTimerRef.current = null;
       }
+      engine.setOnRunningChange(null);
       engine.destroy();
-      engineRef.current = null;
     };
-  }, [setMetronomeConfig]);
+  }, [engine]);
 
   useEffect(() => {
-    engineRef.current?.setVolume(volume);
-  }, [volume]);
+    engine.setVolume(volume);
+  }, [engine, volume]);
+
+  const getActiveBpm = useCallback((): number | null => {
+    return engine.getActiveBpm();
+  }, [engine]);
 
   const restoreMetronomeSetup = useCallback(
     (setup: SavedMetronomeSetup) => {
-      const restored = normalizeMetronomeConfig(setup);
-      engineRef.current?.applyConfig(restored);
-      setMetronomeConfig(restored);
+      engine.applyConfig(normalizeMetronomeConfig(setup));
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const applySongToMetronome = useCallback(
@@ -138,7 +107,7 @@ export function useMetronome({
     ) => {
       const lastPractisedBpm = lib?.lastPractisedBpmBySongId[song.id] ?? null;
       const initial = resolveSongInitialMetronome(song, lastPractisedBpm);
-      const current = metronomeConfigRef.current;
+      const current = engine.getSnapshot().settings;
 
       const keepSavedSignature =
         Boolean(options?.preserveMatchingSignature) &&
@@ -149,176 +118,134 @@ export function useMetronome({
       const applySignature = Boolean(initial.timeSignature) && !keepSavedSignature;
 
       if (initial.bpm !== undefined) {
-        engineRef.current?.setBpm(initial.bpm);
-        metronomeBpmRef.current = initial.bpm;
-        if (metronomeRunningRef.current) {
-          onMetronomeStateChangeRef.current(true, initial.bpm);
-        }
+        engine.setBpm(initial.bpm);
       }
       if (applySignature && initial.timeSignature) {
         const accents = defaultAccentsForBeats(initial.timeSignature.beats);
-        engineRef.current?.setTimeSignature(initial.timeSignature, 'bottom', accents);
-      }
-      if (initial.bpm !== undefined || applySignature) {
-        setMetronomeConfig((prev) => ({
-          ...prev,
-          bpm: initial.bpm ?? prev.bpm,
-          timeSignature:
-            applySignature && initial.timeSignature ? initial.timeSignature : prev.timeSignature,
-          beatUnit: applySignature ? 'bottom' : prev.beatUnit,
-          accents:
-            applySignature && initial.timeSignature
-              ? defaultAccentsForBeats(initial.timeSignature.beats)
-              : prev.accents,
-        }));
+        engine.setTimeSignature(initial.timeSignature, 'bottom', accents);
       }
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeBpm = useCallback(
     (nextBpm: number) => {
-      const clamped = clampBpm(nextBpm);
-      engineRef.current?.setBpm(clamped);
-      metronomeBpmRef.current = clamped;
-      if (metronomeRunningRef.current) {
-        onMetronomeStateChangeRef.current(true, clamped);
-      }
-      setMetronomeConfig((prev) => ({ ...prev, bpm: clamped }));
+      engine.setBpm(nextBpm);
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleStepBpm = useCallback(
     (delta: number) => {
-      setMetronomeConfig((prev) => {
-        const nextBpm = clampBpm(prev.bpm + delta);
-        engineRef.current?.setBpm(nextBpm);
-        metronomeBpmRef.current = nextBpm;
-        if (metronomeRunningRef.current) {
-          onMetronomeStateChangeRef.current(true, nextBpm);
-        }
-        return { ...prev, bpm: nextBpm };
-      });
+      engine.stepBpm(delta);
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleToggleMetronome = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    if (engine.isRunning()) {
+    const snap = engine.getSnapshot();
+    if (snap.running) {
       engine.stop();
     } else {
-      onBeforeMetronomeStartRef.current(metronomeBpmRef.current);
+      const startBpm = snap.settings.speedTrainer.enabled
+        ? clampBpm(snap.settings.speedTrainer.startBpm)
+        : snap.settings.bpm;
+      onBeforeMetronomeStartRef.current(startBpm);
       void engine.start();
     }
-  }, []);
+  }, [engine]);
 
   const handleTapTempo = useCallback(() => {
     const tappedBpm = tapTrackerRef.current.tap(performance.now());
     if (tappedBpm !== null) {
-      handleChangeBpm(tappedBpm);
+      engine.setBpm(tappedBpm);
     }
-  }, [handleChangeBpm]);
+  }, [engine]);
 
   const handleChangeTimeSignature = useCallback(
     (ts: TimeSignature, beatUnit: MetronomeBeatUnit, accents: BeatAccent[]) => {
       const normUnit = normalizeBeatUnit(ts, beatUnit);
       const beats = getEffectiveBeatsPerBar(ts, normUnit);
       const normAccents = normalizeAccents(beats, accents);
-      engineRef.current?.setTimeSignature(ts, normUnit, normAccents);
-      setMetronomeConfig((prev) => ({
-        ...prev,
-        timeSignature: ts,
-        beatUnit: normUnit,
-        accents: normAccents,
-      }));
+      engine.setTimeSignature(ts, normUnit, normAccents);
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeAccents = useCallback(
     (accents: BeatAccent[]) => {
-      engineRef.current?.updateOptions({ accents });
-      setMetronomeConfig((prev) => ({ ...prev, accents }));
+      engine.updateOptions({ accents });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeSubdivision = useCallback(
     (subdivision: MetronomeSubdivision) => {
-      engineRef.current?.updateOptions({ subdivision });
-      setMetronomeConfig((prev) => ({ ...prev, subdivision }));
+      engine.updateOptions({ subdivision });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeCountIn = useCallback(
     (countInBars: number) => {
-      engineRef.current?.updateOptions({ countInBars });
-      setMetronomeConfig((prev) => ({ ...prev, countInBars }));
+      engine.updateOptions({ countInBars });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeSpeedTrainer = useCallback(
     (patch: Partial<MetronomeConfig['speedTrainer']>) => {
-      setMetronomeConfig((prev) => {
-        const nextTrainer =
-          patch.enabled === true && !prev.speedTrainer.enabled
-            ? { ...switchOnSpeedTrainer(prev.speedTrainer, prev.bpm), ...patch, enabled: true }
-            : { ...prev.speedTrainer, ...patch };
-        engineRef.current?.updateOptions({ speedTrainer: nextTrainer });
-        return { ...prev, speedTrainer: nextTrainer };
-      });
+      const current = engine.getSnapshot().settings;
+      const nextTrainer =
+        patch.enabled === true && !current.speedTrainer.enabled
+          ? { ...switchOnSpeedTrainer(current.speedTrainer, current.bpm), ...patch, enabled: true }
+          : { ...current.speedTrainer, ...patch };
+      engine.updateOptions({ speedTrainer: nextTrainer });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeMutedBars = useCallback(
     (patch: Partial<MetronomeConfig['mutedBars']>) => {
-      setMetronomeConfig((prev) => {
-        const nextMuted = { ...prev.mutedBars, ...patch };
-        engineRef.current?.updateOptions({ mutedBars: nextMuted });
-        return { ...prev, mutedBars: nextMuted };
-      });
+      const current = engine.getSnapshot().settings;
+      engine.updateOptions({ mutedBars: { ...current.mutedBars, ...patch } });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeClickSound = useCallback(
     (clickSound: ClickSoundId) => {
-      engineRef.current?.updateOptions({ clickSound });
-      setMetronomeConfig((prev) => ({ ...prev, clickSound }));
+      engine.updateOptions({ clickSound });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleChangeAccentSound = useCallback(
     (accentSound: AccentSoundId) => {
-      engineRef.current?.updateOptions({ accentSound });
-      setMetronomeConfig((prev) => ({ ...prev, accentSound }));
+      engine.updateOptions({ accentSound });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
-  const handleChangeVolume = useCallback((nextVolume: number) => {
-    const clamped = Math.max(0, Math.min(1, nextVolume));
-    setVolume(clamped);
-    engineRef.current?.setVolume(clamped);
-    if (volumeSaveTimerRef.current !== null) {
-      window.clearTimeout(volumeSaveTimerRef.current);
-    }
-    volumeSaveTimerRef.current = window.setTimeout(() => {
-      volumeSaveTimerRef.current = null;
-      void window.guitarToolbox.setVolume(clamped).catch(() => {});
-    }, 150);
-  }, []);
+  const handleChangeVolume = useCallback(
+    (nextVolume: number) => {
+      const clamped = Math.max(0, Math.min(1, nextVolume));
+      setVolume(clamped);
+      engine.setVolume(clamped);
+      if (volumeSaveTimerRef.current !== null) {
+        window.clearTimeout(volumeSaveTimerRef.current);
+      }
+      volumeSaveTimerRef.current = window.setTimeout(() => {
+        volumeSaveTimerRef.current = null;
+        void window.guitarToolbox.setVolume(clamped).catch(() => {});
+      }, 150);
+    },
+    [engine]
+  );
 
   const handleLoadPreset = useCallback(
     (preset: MetronomePreset) => {
-      const nextConfig: MetronomeConfig = {
+      engine.applyConfig({
         bpm: preset.bpm,
         timeSignature: preset.timeSignature,
         beatUnit: preset.beatUnit,
@@ -329,24 +256,14 @@ export function useMetronome({
         mutedBars: preset.mutedBars,
         clickSound: preset.clickSound,
         accentSound: preset.accentSound,
-      };
-      engineRef.current?.applyConfig(nextConfig);
-      const effectiveBpm =
-        preset.speedTrainer.enabled && metronomeRunningRef.current
-          ? clampBpm(preset.speedTrainer.startBpm)
-          : preset.bpm;
-      metronomeBpmRef.current = effectiveBpm;
-      if (metronomeRunningRef.current) {
-        onMetronomeStateChangeRef.current(true, effectiveBpm);
-      }
-      setMetronomeConfig({ ...nextConfig, bpm: effectiveBpm });
+      });
     },
-    [setMetronomeConfig]
+    [engine]
   );
 
   const handleSavePreset = useCallback(
     async (name: string, existingId?: string) => {
-      const current = metronomeConfigRef.current;
+      const current = engine.getSnapshot().settings;
       const prevIds = new Set(
         (libraryRef.current?.settings.metronomePresets ?? []).map((p) => p.id)
       );
@@ -378,7 +295,7 @@ export function useMetronome({
         }
       }
     },
-    [libraryRef, setLibrary]
+    [engine, libraryRef, setLibrary]
   );
 
   const handleRenamePreset = useCallback(
@@ -405,8 +322,7 @@ export function useMetronome({
   return {
     metronomeConfig,
     metronomeRunning,
-    metronomeRunningRef,
-    metronomeBpmRef,
+    getActiveBpm,
     visualBeat,
     metronomePanelOpen,
     setMetronomePanelOpen,

@@ -493,4 +493,69 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
     }
     engine.destroy();
   });
+
+  it('applies 60 stepBpm calls in one synchronous task and clamps at 20 and 300', () => {
+    const engine = new MetronomeAudioEngine({ ...createDefaultMetronomeConfig(), bpm: 100 });
+    for (let i = 0; i < 60; i += 1) {
+      engine.stepBpm(1);
+    }
+    expect(engine.getSnapshot().settings.bpm).toBe(160);
+
+    for (let i = 0; i < 200; i += 1) {
+      engine.stepBpm(1);
+    }
+    expect(engine.getSnapshot().settings.bpm).toBe(300);
+
+    for (let i = 0; i < 400; i += 1) {
+      engine.stepBpm(-1);
+    }
+    expect(engine.getSnapshot().settings.bpm).toBe(20);
+  });
+
+  it('preserves settings identity across beats and fires onRunningChange once per change', async () => {
+    const stateChanges: Array<{ running: boolean; bpm: number }> = [];
+    const engine = new MetronomeAudioEngine(
+      { ...createDefaultMetronomeConfig(), bpm: 120 },
+      {
+        onRunningChange: (running, bpm) => {
+          stateChanges.push({ running, bpm });
+        },
+      }
+    );
+
+    const listener = vi.fn();
+    const unsub = engine.subscribe(listener);
+
+    await engine.start();
+    const settingsBeforeBeats = engine.getSnapshot().settings;
+    expect(stateChanges).toEqual([{ running: true, bpm: 120 }]);
+
+    // Advance across multiple beats without changing tempo
+    advanceClock(1.6);
+    expect(engine.getSnapshot().visualBeat).not.toBeNull();
+    expect(engine.getSnapshot().settings).toBe(settingsBeforeBeats);
+    expect(stateChanges).toEqual([{ running: true, bpm: 120 }]);
+
+    // Step tempo once -> settings replaced, callback fires once
+    engine.stepBpm(5);
+    expect(engine.getSnapshot().settings).not.toBe(settingsBeforeBeats);
+    expect(engine.getSnapshot().settings.bpm).toBe(125);
+    expect(engine.getActiveBpm()).toBe(125);
+    expect(stateChanges).toEqual([
+      { running: true, bpm: 120 },
+      { running: true, bpm: 125 },
+    ]);
+
+    // Stopping fires once with running=false
+    engine.stop();
+    expect(engine.getActiveBpm()).toBeNull();
+    expect(stateChanges).toEqual([
+      { running: true, bpm: 120 },
+      { running: true, bpm: 125 },
+      { running: false, bpm: 125 },
+    ]);
+    expect(listener).toHaveBeenCalled();
+    unsub();
+    engine.destroy();
+  });
 });

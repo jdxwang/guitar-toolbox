@@ -204,8 +204,7 @@ export const App: React.FC = () => {
   const {
     metronomeConfig,
     metronomeRunning,
-    metronomeRunningRef,
-    metronomeBpmRef,
+    getActiveBpm,
     visualBeat,
     metronomePanelOpen,
     setMetronomePanelOpen,
@@ -528,13 +527,13 @@ export const App: React.FC = () => {
       setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
       persistRecoveryNow(library);
     } else {
-      const bpm = metronomeRunningRef.current ? metronomeBpmRef.current : null;
+      const bpm = getActiveBpm();
       timer.start(getCurrentActivity(), now, bpm);
       setTimerStatus('running');
       setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
       persistRecoveryNow(library);
     }
-  }, [library, getCurrentActivity, persistRecoveryNow, metronomeRunningRef, metronomeBpmRef]);
+  }, [library, getCurrentActivity, persistRecoveryNow, getActiveBpm]);
 
   const handleStopTimer = useCallback(() => {
     const timer = timerEngineRef.current;
@@ -1955,6 +1954,7 @@ export const App: React.FC = () => {
             settingsButtonRef={metronomeSettingsBtnRef}
             onToggleRunning={handleToggleMetronome}
             onChangeBpm={handleChangeBpm}
+            onStepBpm={handleStepBpm}
             onChangeAccents={handleChangeAccents}
             onTapTempo={handleTapTempo}
             onToggleSettings={handleToggleMetronomeSettings}
