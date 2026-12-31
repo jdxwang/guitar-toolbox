@@ -23,7 +23,7 @@ import {
   type SongViewState,
 } from '../../core/pdfReader';
 import type { CustomTuning, DocumentRecord, SongRecord } from '../../core/schemas';
-import { isTextEntryTarget } from '../lib/keyboard';
+import { isMetronomePanelControlTarget, isTextEntryTarget } from '../lib/keyboard';
 import { openLibraryPdf, type PdfErrorKind } from '../lib/pdfLoader';
 import { SegmentedControl } from './SegmentedControl';
 
@@ -790,7 +790,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // Keyboard shortcuts: Right/PageDown (next), Left/PageUp (prev)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shortcutsDisabled || isTextEntryTarget(e.target)) return;
+      if (
+        shortcutsDisabled ||
+        isTextEntryTarget(e.target) ||
+        isMetronomePanelControlTarget(e.target)
+      ) {
+        return;
+      }
       if (window.document.querySelector('dialog[open], :popover-open')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'ArrowRight' || e.key === 'PageDown') {

@@ -30,3 +30,18 @@ export function isTextEntryTarget(target: EventTarget | null): boolean {
   }
   return false;
 }
+
+/**
+ * Returns true when the event target is a dropdown or range slider inside
+ * the metronome settings panel so those controls keep arrow, Space, and
+ * type-ahead keys instead of triggering global shortcuts.
+ */
+export function isMetronomePanelControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (!target.closest('.metronome-popover')) return false;
+  if (target.tagName === 'SELECT') return true;
+  if (target.tagName === 'INPUT') {
+    return (target as HTMLInputElement).type.toLowerCase() === 'range';
+  }
+  return false;
+}

@@ -171,6 +171,50 @@ test('Phase 1: shortcuts vs focused controls, dialog behavior, unsaved edit warn
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('song-info-drawer')).toBeVisible();
 
+    // 1e. Metronome panel dropdowns and volume slider keep arrow keys instead of triggering global shortcuts
+    await page.getByTestId('metronome-settings-toggle').click();
+    const metronomePanel = page.getByTestId('metronome-settings-panel');
+    await expect(metronomePanel).toBeVisible();
+    await metronomePanel.getByTestId('metronome-sound-toggle').click();
+
+    const volumeSlider = metronomePanel.getByLabel('Metronome volume');
+    await volumeSlider.focus();
+    await expect(volumeSlider).toBeFocused();
+    const initialVolume = Number(await volumeSlider.inputValue());
+
+    await page.keyboard.press('ArrowUp');
+    expect(Number(await volumeSlider.inputValue())).toBeGreaterThan(initialVolume);
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+
+    await page.keyboard.press('ArrowDown');
+    expect(Number(await volumeSlider.inputValue())).toBe(initialVolume);
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+
+    await page.keyboard.press('ArrowLeft');
+    expect(Number(await volumeSlider.inputValue())).toBeLessThan(initialVolume);
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+
+    await page.keyboard.press('ArrowRight');
+    expect(Number(await volumeSlider.inputValue())).toBe(initialVolume);
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+
+    const beatsSelect = metronomePanel.getByLabel('Beats per bar');
+    await beatsSelect.focus();
+    await expect(beatsSelect).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+    await page.keyboard.press('ArrowRight');
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('101');
+    await expect(page.getByTestId('page-indicator')).toHaveText('3 / 5');
+
+    await page.keyboard.press('Escape');
+    await expect(metronomePanel).not.toBeVisible();
+
     // =========================================================================
     // 2 & 3. Modal behavior (Escape, focus trap, focus return) & Unsaved edits
     // =========================================================================
