@@ -325,10 +325,25 @@ export class MetronomeScheduler {
     this.pendingSignature = null;
   }
 
+  private commitPendingChanges(): void {
+    if (this.pendingBpm !== null) {
+      this.config = { ...this.config, bpm: this.pendingBpm };
+      this.pendingBpm = null;
+    }
+    if (this.pendingSignature) {
+      this.config = {
+        ...this.config,
+        timeSignature: this.pendingSignature.timeSignature,
+        beatUnit: this.pendingSignature.beatUnit,
+        accents: this.pendingSignature.accents,
+      };
+      this.pendingSignature = null;
+    }
+  }
+
   stop(): void {
     this.running = false;
-    this.pendingBpm = null;
-    this.pendingSignature = null;
+    this.commitPendingChanges();
     this.pendingTrainerTransition = false;
   }
 
@@ -340,6 +355,7 @@ export class MetronomeScheduler {
     if (this.running) {
       this.pendingBpm = clamped;
     } else {
+      this.pendingBpm = null;
       this.config = { ...this.config, bpm: clamped };
     }
   }
@@ -367,6 +383,7 @@ export class MetronomeScheduler {
         accents: nextAccents,
       };
     } else {
+      this.pendingSignature = null;
       this.config = {
         ...this.config,
         timeSignature: ts,
@@ -427,6 +444,8 @@ export class MetronomeScheduler {
   applyConfig(nextConfig: MetronomeConfig): void {
     const normalized = normalizeMetronomeConfig(nextConfig);
     if (!this.running) {
+      this.pendingBpm = null;
+      this.pendingSignature = null;
       this.config = normalized;
       return;
     }
@@ -487,6 +506,7 @@ export class MetronomeScheduler {
             if (currentBpm === targetBpm) {
               if (trainer.endBehavior === 'stop') {
                 this.running = false;
+                this.commitPendingChanges();
                 return { clicks, stopped: true, stopTime: beatTime };
               }
               // 'hold': stay at targetBpm

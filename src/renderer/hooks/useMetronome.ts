@@ -150,6 +150,10 @@ export function useMetronome({
 
       if (initial.bpm !== undefined) {
         engineRef.current?.setBpm(initial.bpm);
+        metronomeBpmRef.current = initial.bpm;
+        if (metronomeRunningRef.current) {
+          onMetronomeStateChangeRef.current(true, initial.bpm);
+        }
       }
       if (applySignature && initial.timeSignature) {
         const accents = defaultAccentsForBeats(initial.timeSignature.beats);

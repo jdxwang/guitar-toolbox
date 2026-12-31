@@ -1,4 +1,5 @@
 import {
+  clampBpm,
   MetronomeScheduler,
   type AccentSoundId,
   type BeatAccent,
@@ -43,9 +44,10 @@ export class MetronomeAudioEngine {
   private schedulerTimer: number | null = null;
   private rafId: number | null = null;
 
-  private visualQueue: ScheduledClick[] = [];
+  private visualQueue: Array<{ click: ScheduledClick; bpmVersion: number }> = [];
   private scheduledStopTime: number | null = null;
   private lastReportedBpm: number | null = null;
+  private userBpmVersion = 0;
 
   constructor(initialConfig: MetronomeConfig, callbacks: MetronomeEngineCallbacks) {
     this.scheduler = new MetronomeScheduler(initialConfig);
@@ -68,7 +70,12 @@ export class MetronomeAudioEngine {
   }
 
   setBpm(bpm: number): void {
-    this.scheduler.setBpm(bpm);
+    const clamped = clampBpm(bpm);
+    this.scheduler.setBpm(clamped);
+    if (this.running) {
+      this.userBpmVersion += 1;
+      this.lastReportedBpm = clamped;
+    }
   }
 
   setTimeSignature(
@@ -87,6 +94,13 @@ export class MetronomeAudioEngine {
 
   applyConfig(config: MetronomeConfig): void {
     this.scheduler.applyConfig(config);
+    if (this.running) {
+      const targetBpm = config.speedTrainer.enabled
+        ? clampBpm(config.speedTrainer.startBpm)
+        : clampBpm(config.bpm);
+      this.userBpmVersion += 1;
+      this.lastReportedBpm = targetBpm;
+    }
   }
 
   private ensureAudioContext(): AudioContext {
@@ -123,6 +137,7 @@ export class MetronomeAudioEngine {
 
     this.visualQueue = [];
     this.scheduledStopTime = null;
+    this.userBpmVersion = 0;
     this.running = true;
 
     const startTime = ctx.currentTime + START_LEAD_SEC;
@@ -148,6 +163,8 @@ export class MetronomeAudioEngine {
     this.running = false;
     this.scheduledStopTime = null;
     this.visualQueue = [];
+    this.lastReportedBpm = null;
+    this.userBpmVersion = 0;
     this.scheduler.stop();
 
     if (this.schedulerTimer !== null) {
@@ -193,7 +210,7 @@ export class MetronomeAudioEngine {
         this.scheduleClickAudio(click, config.clickSound, config.accentSound);
       }
       if (!click.isSubdivision) {
-        this.visualQueue.push(click);
+        this.visualQueue.push({ click, bpmVersion: this.userBpmVersion });
       }
     }
 
@@ -213,30 +230,31 @@ export class MetronomeAudioEngine {
       }
       const now = this.audioCtx.currentTime;
 
-      let latestDue: ScheduledClick | null = null;
+      let latestDue: { click: ScheduledClick; bpmVersion: number } | null = null;
       while (this.visualQueue.length > 0) {
         const head = this.visualQueue[0];
-        if (!head || head.time > now + 0.004) {
+        if (!head || head.click.time > now + 0.004) {
           break;
         }
         latestDue = this.visualQueue.shift() ?? null;
       }
 
       if (latestDue) {
-        if (this.lastReportedBpm !== latestDue.bpm) {
-          this.lastReportedBpm = latestDue.bpm;
-          this.callbacks.onRunningChange(true, latestDue.bpm);
+        const { click, bpmVersion } = latestDue;
+        if (bpmVersion === this.userBpmVersion && this.lastReportedBpm !== click.bpm) {
+          this.lastReportedBpm = click.bpm;
+          this.callbacks.onRunningChange(true, click.bpm);
         }
         this.callbacks.onBeat({
-          barNumber: latestDue.barNumber,
-          isCountIn: latestDue.isCountIn,
-          beatIndex: latestDue.beatIndex,
-          beatsInBar: latestDue.beatsInBar,
-          isMutedBar: latestDue.isMutedBar,
-          accent: latestDue.accent,
-          bpm: latestDue.bpm,
-          timeSignature: latestDue.timeSignature,
-          beatUnit: latestDue.beatUnit,
+          barNumber: click.barNumber,
+          isCountIn: click.isCountIn,
+          beatIndex: click.beatIndex,
+          beatsInBar: click.beatsInBar,
+          isMutedBar: click.isMutedBar,
+          accent: click.accent,
+          bpm: click.bpm,
+          timeSignature: click.timeSignature,
+          beatUnit: click.beatUnit,
         });
       }
 
