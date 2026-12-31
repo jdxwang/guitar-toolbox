@@ -558,4 +558,45 @@ describe('Phase 7: MetronomeAudioEngine click-by-click scheduling and cancellati
     unsub();
     engine.destroy();
   });
+
+  it('stops the engine when a setting changes after a due trainer stop before any tick', async () => {
+    const stateChanges: Array<{ running: boolean; bpm: number }> = [];
+    const engine = new MetronomeAudioEngine(
+      {
+        ...createDefaultMetronomeConfig(),
+        bpm: 120,
+        speedTrainer: {
+          enabled: true,
+          startBpm: 120,
+          endBpm: 120,
+          stepBpm: 5,
+          barsPerStep: 1,
+          endBehavior: 'stop',
+        },
+      },
+      {
+        onBeat: vi.fn(),
+        onRunningChange: (running, bpm) => {
+          stateChanges.push({ running, bpm });
+        },
+      }
+    );
+
+    await engine.start(); // bar 1 beats: 0.02, 0.52, 1.02, 1.52; trainer stop at 2.02
+    advanceClock(1.95); // trainer stop at 2.02 is queued in lookahead
+    expect(engine.isRunning()).toBe(true);
+
+    // Jump 5 ms past the stop time without running any scheduler tick or rAF frame
+    fakeNow = 2.025;
+    engine.setBpm(140);
+
+    expect(engine.isRunning()).toBe(false);
+    expect(engine.getSnapshot().running).toBe(false);
+    expect(engine.getSnapshot().settings.bpm).toBe(140);
+    expect(stateChanges).toEqual([
+      { running: true, bpm: 120 },
+      { running: false, bpm: 120 },
+    ]);
+    engine.destroy();
+  });
 });

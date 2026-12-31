@@ -246,6 +246,11 @@ export class MetronomeAudioEngine {
     }
 
     const now = this.audioCtx.currentTime;
+    if (this.scheduledStopTime !== null && now >= this.scheduledStopTime - 1e-9) {
+      this.stop();
+      applyChange();
+      return;
+    }
     // 1. Show any beats already due so an old beat can't later overwrite a new tempo.
     this.flushDueVisuals(now, 1e-9);
     // 2. Rewind the scheduler to `now`.
