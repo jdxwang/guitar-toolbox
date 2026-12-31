@@ -507,7 +507,7 @@ function toAppConfigSnapshot(cfg: LocalConfig): AppConfigSnapshot {
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getConfig', async () => {
     const store = getConfigStore();
-    await store.flushMetronomeSetup();
+    await store.flushMetronomeSetup().catch(() => {});
     const cfg = await store.load();
     if (cfg.libraryPath) {
       approveLibraryPath(cfg.libraryPath);
