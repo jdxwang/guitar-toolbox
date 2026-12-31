@@ -4,6 +4,22 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Added
+
+- **±5 BPM buttons:** the bottom bar now stacks `−1`/`−5` and `+1`/`+5` tempo buttons around the BPM box without adding width at 1024×680.
+- **App version in the gear menu:** the bottom-left menu now shows the running version (e.g. `v0.5.0` in releases or `v0.5.0-dev (<commit>)` in local builds), even before a library is opened.
+
+### Changed
+
+- **Metronome subdivisions:** subdivision clicks now play at the same pitch as the beat (staying quieter) using pre-rendered sample buffers for consistent click playback across tempos.
+
+### Fixed
+
+- Changing tempo while the metronome is playing now always takes effect on the next beat (keeping the next beat's timing unchanged), and stopping cancels all queued clicks and fades out over 5 ms so no trailing clicks play.
+- Rapid tempo button clicks and keyboard steps now update a single metronome state store so no steps are lost and the bottom bar, engine, and practice timer always agree.
+- Rapid metronome setup changes now write `config.json` once after changes settle (and flush immediately on close) so the last tempo is never lost.
+- The BPM box, speed trainer, and muted bars numeric fields now accept digits only, ignore invalid pastes/drops, save only when edited, and support `↑`/`↓` (and `Shift+↑`/`↓`) inside the BPM box.
+
 ## [0.4.2] - 2026-12-31
 
 ### Fixed
