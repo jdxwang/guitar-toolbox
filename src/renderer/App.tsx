@@ -55,7 +55,7 @@ import { PracticeSaveModal } from './components/PracticeSaveModal';
 import { SidebarResizer } from './components/SidebarResizer';
 import { SongEditorModal } from './components/SongEditorModal';
 import { useMetronome } from './hooks/useMetronome';
-import { isMetronomePanelControlTarget, isTextEntryTarget } from './lib/keyboard';
+import { isMetronomePanelControlKey, isTextEntryTarget } from './lib/keyboard';
 
 function toLibraryRef(library: LibraryState): LibraryRef {
   return { libraryId: library.meta.libraryId, libraryPath: library.libraryPath };
@@ -841,7 +841,7 @@ export const App: React.FC = () => {
   // Keyboard shortcuts: L library, F fretboard, T timer, Space metronome, Up/Down BPM (±1 / Shift ±5)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTextEntryTarget(e.target) || isMetronomePanelControlTarget(e.target)) return;
+      if (isTextEntryTarget(e.target) || isMetronomePanelControlKey(e)) return;
       if (hasModalOpen || document.querySelector('dialog[open], :popover-open')) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'l' || e.key === 'L') {
