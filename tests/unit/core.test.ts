@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { formatAppVersion } from '../../src/core/appVersion';
 import {
   resolveUniqueFilename,
   sanitizePdfFilename,
@@ -93,5 +94,15 @@ describe('filterAndSortSongs', () => {
       sortBy: 'artist',
     });
     expect(sorted.map((s) => s.title)).toEqual(['Autumn Leaves', 'Blackbird', 'Untitled Etude']);
+  });
+});
+
+describe('formatAppVersion', () => {
+  it('formats release, local-with-commit, and local-without-git versions', () => {
+    expect(formatAppVersion('0.5.0', { isRelease: true, commit: 'ea0b3eb' })).toBe('v0.5.0');
+    expect(formatAppVersion('0.5.0', { isRelease: false, commit: 'ea0b3eb' })).toBe(
+      'v0.5.0-dev (ea0b3eb)'
+    );
+    expect(formatAppVersion('0.5.0', { isRelease: false, commit: null })).toBe('v0.5.0-dev');
   });
 });

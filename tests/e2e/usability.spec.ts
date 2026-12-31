@@ -116,6 +116,16 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
     expect(cspAndAssets.jbig2Ok).toBe(true);
     expect(cspAndAssets.openjpegOk).toBe(true);
 
+    // 1b. Gear menu shows the app version matching package.json before a library is opened
+    const pkg = JSON.parse(await fs.readFile(path.resolve('package.json'), 'utf8')) as {
+      version: string;
+    };
+    await page.getByTestId('bottom-menu-toggle').click();
+    const versionEl = page.getByTestId('app-version');
+    await expect(versionEl).toBeVisible();
+    await expect(versionEl).toContainText(`v${pkg.version}`);
+    await page.getByTestId('bottom-menu-toggle').click();
+
     // 2. Opening a read-only library folder displays a clear error message
     await fs.mkdir(readOnlyDir, { recursive: true });
     await fs.writeFile(

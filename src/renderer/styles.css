@@ -493,6 +493,13 @@ textarea {
   margin: 4px 6px;
 }
 
+.bottom-menu-version {
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: text;
+}
+
 .reader-section-select {
   width: auto;
   max-width: 120px;

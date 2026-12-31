@@ -37,6 +37,7 @@ import {
   type LocalConfig,
   type PracticeRecord,
 } from '../core/schemas';
+import { formatAppVersion, type AppBuildInfo } from '../core/appVersion';
 import { resolveVisibleWindowBounds } from '../core/windowBounds';
 import { buildAppMenuTemplate } from './appMenu';
 import {
@@ -472,8 +473,19 @@ function openWindow(): Promise<void> {
   return windowCreation;
 }
 
+declare const __APP_BUILD_INFO__: AppBuildInfo | undefined;
+
+function getAppVersionLabel(): string {
+  const buildInfo: AppBuildInfo =
+    typeof __APP_BUILD_INFO__ !== 'undefined'
+      ? __APP_BUILD_INFO__
+      : { isRelease: false, commit: null };
+  return formatAppVersion(app.getVersion(), buildInfo);
+}
+
 function toAppConfigSnapshot(cfg: LocalConfig): AppConfigSnapshot {
   return {
+    appVersion: getAppVersionLabel(),
     deviceId: cfg.deviceId,
     libraryPath: cfg.libraryPath,
     theme: cfg.theme,
