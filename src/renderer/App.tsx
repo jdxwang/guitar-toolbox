@@ -50,6 +50,7 @@ import { ActionMenu, openActionMenuOnRightClick } from './components/ActionMenu'
 import { BottomMenu } from './components/BottomMenu';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomePopover } from './components/MetronomePopover';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { Modal } from './components/Modal';
 import { PdfReader } from './components/PdfReader';
 import { PracticeHistoryModal } from './components/PracticeHistoryModal';
@@ -132,14 +133,9 @@ export const App: React.FC = () => {
   const editorStateRef = useRef(editorState);
   const bottomMenuBtnRef = useRef<HTMLButtonElement>(null);
   const historyBtnRef = useRef<HTMLButtonElement>(null);
-  const deleteSongCancelRef = useRef<HTMLButtonElement>(null);
-  const deleteTuningCancelRef = useRef<HTMLButtonElement>(null);
-  const deletePresetCancelRef = useRef<HTMLButtonElement>(null);
-  const updatePresetCancelRef = useRef<HTMLButtonElement>(null);
   const switchLibraryCancelRef = useRef<HTMLButtonElement>(null);
   const recoverSessionBtnRef = useRef<HTMLButtonElement>(null);
   const cancelDiscardRecoveryRef = useRef<HTMLButtonElement>(null);
-  const discardConflictsCancelRef = useRef<HTMLButtonElement>(null);
 
   // UI state
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -2232,39 +2228,19 @@ export const App: React.FC = () => {
       )}
 
       {deleteConfirmSong && (
-        <Modal
+        <ConfirmDialog
           title="Delete Song Permanently?"
           ariaLabel="Delete Song"
-          size="sm"
-          dismissable={true}
-          onRequestClose={() => setDeleteConfirmSong(null)}
-          initialFocusRef={deleteSongCancelRef}
-          footer={
-            <>
-              <button
-                ref={deleteSongCancelRef}
-                type="button"
-                className="btn"
-                onClick={() => setDeleteConfirmSong(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void handleConfirmDelete()}
-              >
-                Delete Permanently
-              </button>
-            </>
-          }
+          confirmLabel="Delete Permanently"
+          onCancel={() => setDeleteConfirmSong(null)}
+          onConfirm={() => void handleConfirmDelete()}
         >
           <p className="modal-copy">
             Are you sure you want to permanently delete{' '}
             <strong>{deleteConfirmSong.title}</strong>? The imported PDF file will remain in the
             library.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
 
       {deleteTuningPrompt &&
@@ -2303,148 +2279,69 @@ export const App: React.FC = () => {
             </p>
           </Modal>
         ) : (
-          <Modal
+          <ConfirmDialog
             title="Delete Custom Tuning?"
             ariaLabel="Delete custom tuning"
-            size="sm"
-            dismissable={true}
-            onRequestClose={() => setDeleteTuningPrompt(null)}
-            initialFocusRef={deleteTuningCancelRef}
             testId="delete-tuning-modal"
-            footer={
-              <>
-                <button
-                  ref={deleteTuningCancelRef}
-                  type="button"
-                  className="btn"
-                  onClick={() => setDeleteTuningPrompt(null)}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  onClick={() => void handleConfirmDeleteCustomTuning()}
-                >
-                  Delete Tuning
-                </button>
-              </>
-            }
+            confirmLabel="Delete Tuning"
+            onCancel={() => setDeleteTuningPrompt(null)}
+            onConfirm={() => void handleConfirmDeleteCustomTuning()}
           >
             <p className="modal-copy">
               Are you sure you want to delete{' '}
               <strong>{deleteTuningPrompt.tuning.name}</strong> (
               {deleteTuningPrompt.tuning.notes.join(' ')})?
             </p>
-          </Modal>
+          </ConfirmDialog>
         ))}
 
       {discardConflictsPrompt && (
-        <Modal
+        <ConfirmDialog
           title="Discard Unsaved Practice?"
           ariaLabel="Discard unsaved practice"
-          size="sm"
-          dismissable={true}
-          onRequestClose={() => setDiscardConflictsPrompt(null)}
-          initialFocusRef={discardConflictsCancelRef}
           testId="discard-conflicts-modal"
-          footer={
-            <>
-              <button
-                ref={discardConflictsCancelRef}
-                type="button"
-                className="btn"
-                onClick={() => setDiscardConflictsPrompt(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void handleConfirmDiscardConflicts()}
-              >
-                Discard
-              </button>
-            </>
-          }
+          confirmLabel="Discard"
+          onCancel={() => setDiscardConflictsPrompt(null)}
+          onConfirm={() => void handleConfirmDiscardConflicts()}
         >
           <p className="modal-copy">
             These details will be lost. The version in History stays as it is.
           </p>
           {renderConflictList(discardConflictsPrompt)}
-        </Modal>
+        </ConfirmDialog>
       )}
 
       {updateConfirmPreset && (
-        <Modal
+        <ConfirmDialog
           title="Update Preset?"
           ariaLabel="Update metronome preset"
-          size="sm"
-          dismissable={true}
-          onRequestClose={() => setUpdateConfirmPreset(null)}
-          initialFocusRef={updatePresetCancelRef}
           testId="update-preset-modal"
-          footer={
-            <>
-              <button
-                ref={updatePresetCancelRef}
-                type="button"
-                className="btn"
-                onClick={() => setUpdateConfirmPreset(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void handleConfirmUpdatePreset()}
-              >
-                Update Preset
-              </button>
-            </>
-          }
+          confirmLabel="Update Preset"
+          confirmVariant="primary"
+          onCancel={() => setUpdateConfirmPreset(null)}
+          onConfirm={() => void handleConfirmUpdatePreset()}
         >
           <p className="modal-copy">
             Replace <strong>{updateConfirmPreset.name}</strong> with the current metronome
             settings? The previous settings cannot be recovered.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
 
       {deleteConfirmPreset && (
-        <Modal
+        <ConfirmDialog
           title="Delete Preset?"
           ariaLabel="Delete metronome preset"
-          size="sm"
-          dismissable={true}
-          onRequestClose={() => setDeleteConfirmPreset(null)}
-          initialFocusRef={deletePresetCancelRef}
           testId="delete-preset-modal"
-          footer={
-            <>
-              <button
-                ref={deletePresetCancelRef}
-                type="button"
-                className="btn"
-                onClick={() => setDeleteConfirmPreset(null)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger"
-                onClick={() => void handleConfirmDeletePreset()}
-              >
-                Delete Preset
-              </button>
-            </>
-          }
+          confirmLabel="Delete Preset"
+          onCancel={() => setDeleteConfirmPreset(null)}
+          onConfirm={() => void handleConfirmDeletePreset()}
         >
           <p className="modal-copy">
             Are you sure you want to delete the preset{' '}
             <strong>{deleteConfirmPreset.name}</strong>?
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
 
       {recoveryPrompt && library && (
