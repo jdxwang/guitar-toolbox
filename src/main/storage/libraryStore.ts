@@ -1180,6 +1180,23 @@ export class LibraryStore {
     }
   }
 
+  private async writeSettingsUpdate(
+    state: LibraryState,
+    patch: Partial<Pick<LibrarySettings, 'metronomePresets' | 'customTunings'>>
+  ): Promise<LibrarySettings> {
+    const updatedSettings: LibrarySettings = SettingsSchema.parse({
+      ...state.settings,
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
+    await writeJsonAtomic(settingsPath, updatedSettings);
+    state.settings = updatedSettings;
+    return updatedSettings;
+  }
+
   async saveMetronomePreset(rawInput: SaveMetronomePresetInput): Promise<MetronomePreset[]> {
     const state = await this.requireWritableSettingsVerified();
     const input = SaveMetronomePresetInputSchema.parse(rawInput);
@@ -1195,16 +1212,7 @@ export class LibraryStore {
         ? state.settings.metronomePresets.map((p, idx) => (idx === existingIndex ? preset : p))
         : [...state.settings.metronomePresets, preset];
 
-    const updatedSettings: LibrarySettings = SettingsSchema.parse({
-      ...state.settings,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      metronomePresets: nextPresets,
-      updatedAt: new Date().toISOString(),
-    });
-
-    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
-    await writeJsonAtomic(settingsPath, updatedSettings);
-    state.settings = updatedSettings;
+    const updatedSettings = await this.writeSettingsUpdate(state, { metronomePresets: nextPresets });
     return updatedSettings.metronomePresets;
   }
 
@@ -1222,32 +1230,14 @@ export class LibraryStore {
     const nextPresets = state.settings.metronomePresets.map((p) =>
       p.id === presetId ? MetronomePresetSchema.parse({ ...p, name }) : p
     );
-    const updatedSettings: LibrarySettings = SettingsSchema.parse({
-      ...state.settings,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      metronomePresets: nextPresets,
-      updatedAt: new Date().toISOString(),
-    });
-
-    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
-    await writeJsonAtomic(settingsPath, updatedSettings);
-    state.settings = updatedSettings;
+    const updatedSettings = await this.writeSettingsUpdate(state, { metronomePresets: nextPresets });
     return updatedSettings.metronomePresets;
   }
 
   async deleteMetronomePreset(presetId: string): Promise<MetronomePreset[]> {
     const state = await this.requireWritableSettingsVerified();
     const nextPresets = state.settings.metronomePresets.filter((p) => p.id !== presetId);
-    const updatedSettings: LibrarySettings = SettingsSchema.parse({
-      ...state.settings,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      metronomePresets: nextPresets,
-      updatedAt: new Date().toISOString(),
-    });
-
-    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
-    await writeJsonAtomic(settingsPath, updatedSettings);
-    state.settings = updatedSettings;
+    const updatedSettings = await this.writeSettingsUpdate(state, { metronomePresets: nextPresets });
     return updatedSettings.metronomePresets;
   }
 
@@ -1277,16 +1267,7 @@ export class LibraryStore {
         ? state.settings.customTunings.map((t, idx) => (idx === existingIndex ? tuning : t))
         : [...state.settings.customTunings, tuning];
 
-    const updatedSettings: LibrarySettings = SettingsSchema.parse({
-      ...state.settings,
-      schemaVersion: CURRENT_SCHEMA_VERSION,
-      customTunings: nextTunings,
-      updatedAt: new Date().toISOString(),
-    });
-
-    const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
-    await writeJsonAtomic(settingsPath, updatedSettings);
-    state.settings = updatedSettings;
+    const updatedSettings = await this.writeSettingsUpdate(state, { customTunings: nextTunings });
     return updatedSettings.customTunings;
   }
 
@@ -1301,16 +1282,7 @@ export class LibraryStore {
         );
       }
       const nextTunings = state.settings.customTunings.filter((t) => t.id !== tuningId);
-      const updatedSettings: LibrarySettings = SettingsSchema.parse({
-        ...state.settings,
-        schemaVersion: CURRENT_SCHEMA_VERSION,
-        customTunings: nextTunings,
-        updatedAt: new Date().toISOString(),
-      });
-
-      const settingsPath = await resolveLibraryPath(state.libraryPath, ['settings.json']);
-      await writeJsonAtomic(settingsPath, updatedSettings);
-      state.settings = updatedSettings;
+      const updatedSettings = await this.writeSettingsUpdate(state, { customTunings: nextTunings });
       return updatedSettings.customTunings;
     });
   }
