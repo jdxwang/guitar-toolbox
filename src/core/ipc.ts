@@ -164,6 +164,8 @@ export interface PendingPracticeStatus {
 export interface SavePracticeRecordsResult extends PendingPracticeStatus {
   status: 'saved' | 'queued';
   records: PracticeRecord[];
+  lastPractisedBpmBySongId?: Record<string, number>;
+  songIdsWithHistory?: string[];
   errorMessage?: string;
 }
 

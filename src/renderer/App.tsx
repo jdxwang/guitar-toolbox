@@ -648,36 +648,14 @@ export const App: React.FC = () => {
       applyPendingStatus(res);
       setPendingPracticeError(res.status === 'queued' ? (res.errorMessage ?? 'Library folder unreachable.') : null);
       if (res.status === 'saved') {
-        const songIds = new Set<string>();
-        const lastBpmBySong: Record<string, number> = {};
-        for (const rec of res.records) {
-          if (rec.activity.type === 'song') {
-            const sid = rec.activity.songId;
-            songIds.add(sid);
-            if (!(sid in lastBpmBySong)) {
-              const lastSeg = rec.tempoSegments[rec.tempoSegments.length - 1];
-              if (lastSeg) {
-                lastBpmBySong[sid] = lastSeg.bpm;
-              } else {
-                const cands = [
-                  rec.bestTempos.perfect,
-                  rec.bestTempos.clean,
-                  rec.bestTempos.sloppy,
-                ].filter((v): v is number => typeof v === 'number');
-                if (cands.length > 0) {
-                  lastBpmBySong[sid] = Math.max(...cands);
-                }
-              }
-            }
-          }
-        }
         setLibrary((prev) =>
           prev
             ? {
                 ...prev,
                 practiceRecords: res.records,
-                songIdsWithHistory: Array.from(songIds),
-                lastPractisedBpmBySongId: lastBpmBySong,
+                songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
+                lastPractisedBpmBySongId:
+                  res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
               }
             : prev
         );
