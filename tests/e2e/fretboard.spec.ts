@@ -1,22 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
-
-async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Fretboard Song Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 test('Fretboard: song sync, written/actual invariant, exploring vs Save to song, fret window, custom tuning, readability at 1280x720', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-fretboard-e2e-'));
@@ -24,19 +10,9 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
   const libraryDir = path.join(tmpRoot, 'Library');
   const pdfPath = path.join(tmpRoot, 'FretboardSong.pdf');
 
-  await createTestPdf(pdfPath, 4);
+  await createTestPdf(pdfPath, 4, { label: 'Fretboard Song Page' });
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -69,7 +45,7 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
     }, pdfPath);
 
     await app.close();
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
     await page2.setViewportSize({ width: 1280, height: 720 });
@@ -165,16 +141,9 @@ test('Fretboard: song sync, written/actual invariant, exploring vs Save to song,
 test('Archiving and deleting a tuning while Save to song is still running keeps the tuning', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-fretboard-overlap-'));
   const pdfPath = path.join(tmpRoot, 'Song.pdf');
-  await createTestPdf(pdfPath, 6);
+  await createTestPdf(pdfPath, 6, { label: 'Fretboard Song Page' });
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(path.join(tmpRoot, 'userData'));
 
   try {
     const page = await app.firstWindow();

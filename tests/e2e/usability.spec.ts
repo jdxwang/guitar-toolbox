@@ -1,7 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { launchApp } from '../helpers/e2e';
 import { makeFolderReadOnly, renameWhenReleased, restoreFolderAccess } from '../helpers/platformFs';
 
 async function createMultiPagePdf(filePath: string, pageCount: number): Promise<void> {
@@ -84,14 +85,7 @@ test('Speed Trainer typing, custom tunings in editor/Song Info, deleted section 
   const pdfStat = await fs.stat(pdfPath);
   expect(pdfStat.size).toBeGreaterThan(1_500_000);
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();

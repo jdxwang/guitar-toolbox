@@ -1,17 +1,11 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument } from 'pdf-lib';
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 async function createSamplePdf(filePath: string, pageCount: number, title: string): Promise<void> {
-  const doc = await PDFDocument.create();
-  doc.setTitle(title);
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([300, 400]);
-    page.drawText(`${title} - Page ${i + 1}`, { x: 24, y: 360, size: 14 });
-  }
-  await fs.writeFile(filePath, await doc.save());
+  await createTestPdf(filePath, pageCount, { label: `${title} - Page`, size: [300, 400] });
 }
 
 test('Library end-to-end: library creation, songbook songs, editing, search/archive, lock warning, damaged file', async () => {
@@ -22,14 +16,7 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
   const pdfPath = path.join(tmpRoot, 'Classic Rock Songbook.pdf');
   await createSamplePdf(pdfPath, 10, 'Classic Rock Songbook');
 
-  const appA = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userDataA,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const appA = await launchApp(userDataA);
 
   try {
     const pageA = await appA.firstWindow();
@@ -140,13 +127,7 @@ test('Library end-to-end: library creation, songbook songs, editing, search/arch
     await expect(songList.getByText('Song Three')).toBeVisible();
 
     // While App A is STILL OPEN (active lock.json), launch App B on same library
-    const appB = await electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userDataB,
-      },
-    });
+    const appB = await launchApp(userDataB, { allowTestIpc: false });
     try {
       await appB.evaluate(({ dialog }) => {
         dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
@@ -189,14 +170,7 @@ test('Add song button: empty library, menu items, shortcuts while open, read-onl
   await createSamplePdf(firstPdf, 4, 'First Book');
   await createSamplePdf(secondPdf, 2, 'Second Book');
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(path.join(tmpRoot, 'userData'));
   // Stands in for the native file picker: the next pick returns this file
   const pickNext = (filePath: string) =>
     app.evaluate(({ dialog }, picked) => {
@@ -309,14 +283,7 @@ test('Song menu: actions on songs that are not open, right-click, keyboard, dele
   const pdfPath = path.join(tmpRoot, 'Book.pdf');
   await createSamplePdf(pdfPath, 4, 'Book');
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(path.join(tmpRoot, 'userData'));
 
   try {
     const page = await app.firstWindow();
@@ -535,14 +502,7 @@ test('Library button: hides and shows the library with and without a song, and k
   const pdfPath = path.join(tmpRoot, 'Book.pdf');
   await createSamplePdf(pdfPath, 2, 'Book');
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(path.join(tmpRoot, 'userData'));
 
   try {
     const page = await app.firstWindow();
@@ -654,15 +614,8 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
   const pdfPath = path.join(tmpRoot, 'Book.pdf');
   await createSamplePdf(pdfPath, 4, 'Book');
 
-  const launchApp = async () => {
-    const app = await electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
+  const launchWithPage = async () => {
+    const app = await launchApp(userData);
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     return { app, page };
@@ -670,7 +623,7 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
   const savedWidth = async () =>
     (JSON.parse(await fs.readFile(configPath, 'utf8')) as { sidebarWidth: number }).sidebarWidth;
 
-  let { app, page } = await launchApp();
+  let { app, page } = await launchWithPage();
   const sidebar = () => page.getByRole('complementary', { name: 'Library' });
   const handle = () => page.getByRole('separator', { name: 'Resize library' });
   const shownWidth = async () => (await sidebar().boundingBox())!.width;
@@ -761,7 +714,7 @@ test('Resizing the sidebar: drag, limits, reset, restart, small windows', async 
     await app.close();
     const config = JSON.parse(await fs.readFile(configPath, 'utf8')) as Record<string, unknown>;
     await fs.writeFile(configPath, JSON.stringify({ ...config, sidebarWidth: 600 }), 'utf8');
-    ({ app, page } = await launchApp());
+    ({ app, page } = await launchWithPage());
     await page.getByTestId('song-list').getByText('Resize Tune').click();
     await resizeWindow(1024, 680);
     await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(1024);
@@ -793,15 +746,8 @@ test('Hiding the library mid-drag saves the width and restores it after restart'
   const userData = path.join(tmpRoot, 'userData');
   const configPath = path.join(userData, 'config.json');
 
-  const launchApp = async () => {
-    const app = await electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
+  const launchWithPage = async () => {
+    const app = await launchApp(userData);
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     return { app, page };
@@ -809,7 +755,7 @@ test('Hiding the library mid-drag saves the width and restores it after restart'
   const savedWidth = async () =>
     (JSON.parse(await fs.readFile(configPath, 'utf8')) as { sidebarWidth: number }).sidebarWidth;
 
-  let { app, page } = await launchApp();
+  let { app, page } = await launchWithPage();
   const sidebar = () => page.getByRole('complementary', { name: 'Library' });
   const handle = () => page.getByRole('separator', { name: 'Resize library' });
   const shownWidth = async () => (await sidebar().boundingBox())!.width;
@@ -836,7 +782,7 @@ test('Hiding the library mid-drag saves the width and restores it after restart'
     await expect.poll(savedWidth).toBe(420);
 
     await app.close();
-    ({ app, page } = await launchApp());
+    ({ app, page } = await launchWithPage());
     await expect(sidebar()).toBeVisible();
     await expect.poll(shownWidth).toBe(420);
   } finally {
@@ -852,21 +798,14 @@ test('Songs in an unsaved recovery or save-panel session cannot be deleted via k
   const pdfPath = path.join(tmpRoot, 'Book.pdf');
   await createSamplePdf(pdfPath, 2, 'Book');
 
-  const launchApp = async () => {
-    const app = await electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
+  const launchWithPage = async () => {
+    const app = await launchApp(userData);
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
     return { app, page };
   };
 
-  let { app, page } = await launchApp();
+  let { app, page } = await launchWithPage();
 
   try {
     await page.getByLabel('Or enter a library folder path').fill(libraryDir);
@@ -908,7 +847,7 @@ test('Songs in an unsaved recovery or save-panel session cannot be deleted via k
     await app.close();
 
     // Reopen -> recovery prompt appears while timer is idle
-    ({ app, page } = await launchApp());
+    ({ app, page } = await launchWithPage());
     await expect(page.getByTestId('recovery-prompt-modal')).toBeVisible();
 
     const assertSidebarInert = async () => {

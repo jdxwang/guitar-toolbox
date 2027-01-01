@@ -1,17 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument } from 'pdf-lib';
-
-async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([300, 400]);
-    page.drawText(`Page ${i + 1}`, { x: 24, y: 360, size: 14 });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 test('Launching with a missing saved library creates no files and shows Library not found with Retry', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-missing-lib-e2e-'));
@@ -19,17 +10,7 @@ test('Launching with a missing saved library creates no files and shows Library 
   const libraryDir = path.join(tmpRoot, 'SavedLibrary');
   const movedAsideDir = path.join(tmpRoot, 'SavedLibrary-unmounted');
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -43,7 +24,7 @@ test('Launching with a missing saved library creates no files and shows Library 
     // Simulate unmounted / moved library folder before next launch
     await fs.rename(libraryDir, movedAsideDir);
 
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
 
@@ -73,14 +54,7 @@ test('Practice session queues locally after another computer takes over the lock
   const userDataA = path.join(tmpRoot, 'userDataA');
   const libraryDir = path.join(tmpRoot, 'SharedLibrary');
 
-  const appA = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userDataA,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const appA = await launchApp(userDataA);
 
   try {
     const pageA = await appA.firstWindow();
@@ -144,14 +118,7 @@ test('Switching library while practice timer is running prompts to save or disca
   const pdfPath = path.join(tmpRoot, 'SongA.pdf');
   await createTestPdf(pdfPath, 2);
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();

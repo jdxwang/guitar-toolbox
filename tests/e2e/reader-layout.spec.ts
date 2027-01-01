@@ -1,21 +1,11 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 async function createMultiPagePdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Layout Test Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
+  await createTestPdf(filePath, pageCount, { label: 'Layout Test Page' });
 }
 
 test('Phase 3 layout: height targets, one-row toolbar & bottom bar, popovers, and gear menu', async () => {
@@ -25,14 +15,7 @@ test('Phase 3 layout: height targets, one-row toolbar & bottom bar, popovers, an
   const pdfPath = path.join(tmpRoot, 'LongSongbook.pdf');
   await createMultiPagePdf(pdfPath, 6);
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();
@@ -241,17 +224,7 @@ test('Scroll view fixes (items 18-21): keeps page on switch/reopen, tracks tall 
   const pdfPath = path.join(tmpRoot, 'Scroll6.pdf');
   await createMultiPagePdf(pdfPath, 6);
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -304,7 +277,7 @@ test('Scroll view fixes (items 18-21): keeps page on switch/reopen, tracks tall 
     await page.waitForTimeout(400);
 
     await app.close();
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
     await page2.setViewportSize({ width: 1280, height: 800 });

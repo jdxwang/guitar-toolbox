@@ -1,9 +1,10 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { launchApp } from '../helpers/e2e';
 
 test('Window size survives closing the window, and a second launch reuses the running app', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-lifecycle-e2e-'));
@@ -14,7 +15,7 @@ test('Window size survives closing the window, and a second launch reuses the ru
     GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
   };
 
-  const app = await electron.launch({ args: [path.resolve('.')], env });
+  const app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -59,13 +60,14 @@ test('Window size survives closing the window, and a second launch reuses the ru
 test('On macOS, a second launch reopens the window after it was closed', async () => {
   test.skip(process.platform !== 'darwin', 'Closing the last window quits the app elsewhere');
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-relaunch-e2e-'));
+  const userData = path.join(tmpRoot, 'userData');
   const env = {
     ...process.env,
-    GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
+    GUITAR_TOOLBOX_USER_DATA: userData,
     GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
   };
 
-  const app = await electron.launch({ args: [path.resolve('.')], env });
+  const app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');

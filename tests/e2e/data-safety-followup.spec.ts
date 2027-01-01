@@ -1,5 +1,4 @@
 import {
-  _electron as electron,
   expect,
   test,
   type ElectronApplication,
@@ -9,7 +8,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument } from 'pdf-lib';
+import { createTestPdf, launchApp } from '../helpers/e2e';
 import {
   killProcessTree,
   makeFileUnreadable,
@@ -31,14 +30,7 @@ async function createHarness(name: string): Promise<Harness> {
     tmpRoot,
     libraryDir: path.join(tmpRoot, 'Library'),
     launch: async () => {
-      const app = await electron.launch({
-        args: [path.resolve('.')],
-        env: {
-          ...process.env,
-          GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
-          GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-        },
-      });
+      const app = await launchApp(path.join(tmpRoot, 'userData'));
       try {
         const page = await app.firstWindow();
         await page.waitForLoadState('domcontentloaded');
@@ -55,11 +47,7 @@ async function createHarness(name: string): Promise<Harness> {
 }
 
 async function createPdf(filePath: string, marker: string): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (const n of [1, 2]) {
-    doc.addPage([300, 400]).drawText(`${marker} ${n}`, { x: 24, y: 360, size: 14 });
-  }
-  await fs.writeFile(filePath, await doc.save());
+  await createTestPdf(filePath, 2, { label: marker, size: [300, 400] });
 }
 
 async function createLibrary(page: Page, libraryDir: string): Promise<void> {
