@@ -1,9 +1,9 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 const PDF_PADDING = Buffer.from([
   0x28, 0xbf, 0x4e, 0x5e, 0x4e, 0x75, 0x8a, 0x41,
@@ -100,15 +100,6 @@ async function createEncryptedPdf(
   await fs.writeFile(filePath, pdf, 'utf8');
 }
 
-async function createPlainPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Page ${i + 1}`, { x: 40, y: 780, size: 24, color: rgb(0.1, 0.1, 0.1) });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
-
 test('Phase 6: metronome stop/repeat fixes, restricted PDF import, fretboard save, and numeric fields', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-phase6-e2e-'));
   const userData = path.join(tmpRoot, 'userData');
@@ -117,7 +108,7 @@ test('Phase 6: metronome stop/repeat fixes, restricted PDF import, fretboard sav
   const restrictedPdf = path.join(tmpRoot, 'Restricted3.pdf');
   const lockedPdf = path.join(tmpRoot, 'Locked2.pdf');
 
-  await createPlainPdf(plainPdf, 4);
+  await createTestPdf(plainPdf, 4);
   await createEncryptedPdf(restrictedPdf, 3, {
     userPassword: '',
     ownerPassword: 'owner-only',
@@ -127,17 +118,7 @@ test('Phase 6: metronome stop/repeat fixes, restricted PDF import, fretboard sav
     ownerPassword: 'owner',
   });
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();
@@ -195,7 +176,7 @@ test('Phase 6: metronome stop/repeat fixes, restricted PDF import, fretboard sav
 
     // Relaunch so the newly created song loads cleanly into the sidebar
     await app.close();
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
     await page2.setViewportSize({ width: 1280, height: 800 });

@@ -1,4 +1,4 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import dgram from 'node:dgram';
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
-import { PDFDocument } from 'pdf-lib';
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 /**
  * Generates a valid PDF 1.4 containing:
@@ -51,10 +51,7 @@ async function createMaliciousFeaturePdf(filePath: string): Promise<void> {
 }
 
 async function createHealthyPdf(filePath: string): Promise<void> {
-  const doc = await PDFDocument.create();
-  const page = doc.addPage([300, 400]);
-  page.drawText('Healthy Song Page 1', { x: 24, y: 360, size: 16 });
-  await fs.writeFile(filePath, await doc.save());
+  await createTestPdf(filePath, 1, { label: 'Healthy Song Page', size: [300, 400] });
 }
 
 /**
@@ -138,13 +135,7 @@ test('App security: Electron hardening, minimal preload, blocked navigation/popu
   const repoSubdir = path.join(fakeRepo, 'MyLibrary');
 
   // Launch WITHOUT GUITAR_TOOLBOX_ALLOW_TEST_IPC to verify production preload surface
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-    },
-  });
+  const app = await launchApp(userData, { allowTestIpc: false });
 
   try {
     const page = await app.firstWindow();
@@ -335,14 +326,7 @@ test('PDF security: PDF with script/link/embedded file triggers none; damaged PD
   await createMaliciousFeaturePdf(maliciousPdfPath);
   await createHealthyPdf(healthyPdfPath);
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();

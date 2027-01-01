@@ -1,22 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
-
-async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Phase 4 Test Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 test('Phase 4: local persistence across restart, preset update, record date move, removed sections, and tempo chart', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-phase4-'));
@@ -27,17 +13,7 @@ test('Phase 4: local persistence across restart, preset update, record date move
 
   await createTestPdf(pdfPath, 4);
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     let page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -239,7 +215,7 @@ test('Phase 4: local persistence across restart, preset update, record date move
 
     // Restart app to verify #14 (D20 & D21)
     await app.close();
-    app = await launchApp();
+    app = await launchApp(userData);
     page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
 

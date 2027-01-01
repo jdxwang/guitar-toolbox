@@ -1,22 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
-
-async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Metronome Test Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo load, presets', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-metronome-'));
@@ -26,17 +12,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
   await createTestPdf(pdfPath, 6);
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -112,7 +88,7 @@ test('Metronome: controls, shortcuts while reading PDF, typing guard, song tempo
 
     // Restart app so library reloads sessions cleanly
     await app.close();
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
     await expect(page2.getByTestId('song-list')).toBeVisible();
@@ -235,14 +211,7 @@ test('Metronome popover: beats, keyboard Space/Enter, closing, playback, scrolli
   const userData = path.join(tmpRoot, 'userData');
   const libraryDir = path.join(tmpRoot, 'Library');
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -494,14 +463,7 @@ test('Bottom bar fits at the minimum window size with 1, 4, 6, 12, 16 and 24 bea
   const pdfPath = path.join(tmpRoot, 'Song.pdf');
   await createTestPdf(pdfPath, 2);
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: path.join(tmpRoot, 'userData'),
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(path.join(tmpRoot, 'userData'));
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -621,17 +583,7 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
   const userData = path.join(tmpRoot, 'userData');
   const libraryDir = path.join(tmpRoot, 'Library');
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -842,7 +794,7 @@ test('Phase 7: synchronous step bursts, ±5 buttons, digits-only inputs, timer s
     await expect(bpmInput).toHaveValue('163');
     await app.close();
 
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
     await expect(page2.getByTestId('empty-selection')).toBeVisible();

@@ -1,23 +1,9 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createTestPdf, launchApp } from '../helpers/e2e';
 import { renameWhenReleased } from '../helpers/platformFs';
-import { PDFDocument, rgb } from 'pdf-lib';
-
-async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Practice Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
 
 test('Practice timer & tracker: 90->100 BPM segments, section switch group, sleep pause, crash recovery, disconnect retry, history edit/delete', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-practice-e2e-'));
@@ -28,17 +14,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
 
   await createTestPdf(pdfPath, 6);
 
-  const launchApp = () =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
-
-  let app = await launchApp();
+  let app = await launchApp(userData);
   try {
     const page = await app.firstWindow();
     await page.waitForLoadState('domcontentloaded');
@@ -71,7 +47,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
 
     // Reload to pick up created song cleanly
     await app.close();
-    app = await launchApp();
+    app = await launchApp(userData);
     const page2 = await app.firstWindow();
     await page2.waitForLoadState('domcontentloaded');
 
@@ -172,7 +148,7 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     await expect(page2.getByTestId('timer-toggle')).toHaveText('Resume');
     await app.close();
 
-    app = await launchApp();
+    app = await launchApp(userData);
     const page3 = await app.firstWindow();
     await page3.waitForLoadState('domcontentloaded');
     await expect(page3.getByTestId('recovery-prompt-modal')).toBeVisible();

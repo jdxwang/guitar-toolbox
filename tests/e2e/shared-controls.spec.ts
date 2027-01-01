@@ -1,22 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
-
-async function createTestPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Phase 2 Test Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 test('Phase 2: shared segmented controls, toggle styles, dialog widths, readable history, and themes at 1280x800 and 1024x680', async () => {
   const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-phase2-e2e-'));
@@ -26,14 +12,7 @@ test('Phase 2: shared segmented controls, toggle styles, dialog widths, readable
 
   await createTestPdf(pdfPath, 3);
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();

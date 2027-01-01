@@ -1,22 +1,8 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PDFDocument, rgb } from 'pdf-lib';
-
-async function createSongbookPdf(filePath: string, pageCount: number): Promise<void> {
-  const doc = await PDFDocument.create();
-  for (let i = 0; i < pageCount; i += 1) {
-    const page = doc.addPage([595, 842]);
-    page.drawText(`Final E2E Songbook Page ${i + 1}`, {
-      x: 40,
-      y: 780,
-      size: 24,
-      color: rgb(0.1, 0.1, 0.1),
-    });
-  }
-  await fs.writeFile(filePath, await doc.save());
-}
+import { createTestPdf, launchApp } from '../helpers/e2e';
 
 /**
  * Shares one library between two computers:
@@ -36,17 +22,9 @@ test('Cross-computer: practice records and tempo edits round-trip between Comput
   const libraryDir = path.join(tmpRoot, 'SharedGuitarLibrary');
   const songbookPath = path.join(tmpRoot, 'Songbook20.pdf');
 
-  await createSongbookPdf(songbookPath, 20);
+  await createTestPdf(songbookPath, 20, { label: 'Final E2E Songbook Page' });
 
-  const launchOnComputer = (userData: string) =>
-    electron.launch({
-      args: [path.resolve('.')],
-      env: {
-        ...process.env,
-        GUITAR_TOOLBOX_USER_DATA: userData,
-        GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-      },
-    });
+  const launchOnComputer = (userData: string) => launchApp(userData);
 
   // --- COMPUTER A (Steps 1–4) ---
   let appA = await launchOnComputer(userDataA);

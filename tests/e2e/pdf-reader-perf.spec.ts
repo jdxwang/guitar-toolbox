@@ -1,8 +1,9 @@
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { launchApp } from '../helpers/e2e';
 
 /**
  * Generates a valid ~200 MB, 300-page scanned-style PDF where each page
@@ -148,14 +149,7 @@ test('PDF reader performance targets: 200 MB 300-page scanned songbook (< 3000 m
     })
   );
 
-  const app = await electron.launch({
-    args: [path.resolve('.')],
-    env: {
-      ...process.env,
-      GUITAR_TOOLBOX_USER_DATA: userData,
-      GUITAR_TOOLBOX_ALLOW_TEST_IPC: '1',
-    },
-  });
+  const app = await launchApp(userData);
 
   try {
     const page = await app.firstWindow();
