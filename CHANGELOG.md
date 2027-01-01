@@ -4,6 +4,10 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Changed
+
+- Practice activity names now use the same "Song — Section" and "Song — Removed section" wording across History, the save panel, and the conflict banner (with the "Exercise: " prefix kept in History only).
+
 ## [0.5.1] - 2026-12-31
 
 ### Fixed
