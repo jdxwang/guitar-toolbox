@@ -1,5 +1,5 @@
 import { clampBpm } from './metronome';
-import type { LibraryRef, PracticeRecord } from './schemas';
+import type { LibraryRef, PracticeRecord, SongRecord } from './schemas';
 
 export type PracticeActivity = PracticeRecord['activity'];
 
@@ -193,6 +193,23 @@ export function formatDuration(totalSeconds: number): string {
  * Formats a duration in seconds for human-readable display (e.g. "9h 40m 0s", "5m 30s", "45s").
  * Omits leading zero units while always showing seconds.
  */
+export function formatPracticeActivityName(
+  activity: PracticeActivity,
+  songs: readonly SongRecord[],
+  options?: { prefixExercise?: boolean }
+): string {
+  if (activity.type === 'exercise') {
+    return options?.prefixExercise ? `Exercise: ${activity.name}` : activity.name;
+  }
+  const song = songs.find((s) => s.id === activity.songId);
+  if (!song) return 'Unknown song';
+  if (activity.sectionId) {
+    const sec = song.sections.find((s) => s.id === activity.sectionId);
+    return sec ? `${song.title} — ${sec.name}` : `${song.title} — Removed section`;
+  }
+  return song.title;
+}
+
 export function formatReadableDuration(totalSeconds: number): string {
   const clamped = Math.max(0, Math.round(totalSeconds));
   const hours = Math.floor(clamped / 3600);

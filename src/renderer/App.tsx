@@ -19,6 +19,7 @@ import {
   extractDraftsFromRecovery,
   formatDisplayDate,
   formatDuration,
+  formatPracticeActivityName,
   formatReadableDuration,
   PracticeTimerEngine,
   type FinalizedDraft,
@@ -74,14 +75,7 @@ function formatAppDataReadError(err: unknown, label: string): string {
 /** One line with every detail that can be edited in History. */
 function describePracticeRecord(record: PracticeRecord, songs: SongRecord[]): string {
   const { activity, bestTempos } = record;
-  let name: string;
-  if (activity.type === 'song') {
-    const song = songs.find((s) => s.id === activity.songId);
-    const section = song?.sections.find((s) => s.id === activity.sectionId);
-    name = [song?.title ?? 'Unknown song', section?.name].filter(Boolean).join(' – ');
-  } else {
-    name = activity.name;
-  }
+  const name = formatPracticeActivityName(activity, songs);
   if (record.deleted) return `Deletion of ${name}, ${formatDisplayDate(record.localDate)}`;
   return [
     `${name}, ${formatDisplayDate(record.localDate)}`,
@@ -1185,16 +1179,22 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRequestDelete = (song: SongRecord) => {
-    // Unsaved practice time would be left pointing at a song that no longer exists
+  const getUnsavedPracticeDrafts = () => {
     const timer = timerEngineRef.current;
-    const isInSession = [
+    return [
       timer.getCurrentDraft(),
       ...timer.getCompletedDrafts(),
       ...(savePanelDrafts?.drafts ?? []),
       recoveryPrompt?.currentDraft,
       ...(recoveryPrompt?.completedDrafts ?? []),
-    ].some((draft) => draft?.activity.type === 'song' && draft.activity.songId === song.id);
+    ];
+  };
+
+  const handleRequestDelete = (song: SongRecord) => {
+    // Unsaved practice time would be left pointing at a song that no longer exists
+    const isInSession = getUnsavedPracticeDrafts().some(
+      (draft) => draft?.activity.type === 'song' && draft.activity.songId === song.id
+    );
     if (isInSession) {
       setActionError(
         'Save or discard the unsaved practice session before deleting this song.'
@@ -2104,14 +2104,7 @@ export const App: React.FC = () => {
                   ) {
                     return true;
                   }
-                  const timer = timerEngineRef.current;
-                  return [
-                    timer.getCurrentDraft(),
-                    ...timer.getCompletedDrafts(),
-                    ...(savePanelDrafts?.drafts ?? []),
-                    recoveryPrompt?.currentDraft,
-                    ...(recoveryPrompt?.completedDrafts ?? []),
-                  ].some(
+                  return getUnsavedPracticeDrafts().some(
                     (draft) =>
                       draft?.activity.type === 'song' &&
                       draft.activity.songId === songId &&

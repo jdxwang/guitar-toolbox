@@ -1,11 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { formatUserError } from '../../core/errorFormat';
 import type { SavePracticeRecordInput, UpdatePracticeRecordInput } from '../../core/ipc';
-import { clampBpm } from '../../core/metronome';
+import { parseOptionalBpm } from '../../core/metronome';
 import {
   formatDisplayDate,
   formatDuration,
   formatLocalDate,
+  formatPracticeActivityName,
   formatReadableDuration,
   localDateNoonIso,
   moveStartedAtToLocalDate,
@@ -72,29 +73,6 @@ function areRecordFormsEqual(a: RecordFormState, b: RecordFormState): boolean {
     a.sloppyText === b.sloppyText &&
     a.comment === b.comment
   );
-}
-
-function parseOptionalBpm(text: string): number | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const n = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(n)) return null;
-  return clampBpm(n);
-}
-
-function formatRecordActivity(record: PracticeRecord, songs: SongRecord[]): string {
-  if (record.activity.type === 'exercise') {
-    return `Exercise: ${record.activity.name}`;
-  }
-  const songId = record.activity.songId;
-  const sectionId = record.activity.sectionId;
-  const song = songs.find((s) => s.id === songId);
-  if (!song) return 'Unknown song';
-  if (sectionId) {
-    const sec = song.sections.find((s) => s.id === sectionId);
-    return sec ? `${song.title} — ${sec.name}` : `${song.title} — Removed section`;
-  }
-  return song.title;
 }
 
 const TempoChart: React.FC<{
@@ -842,7 +820,11 @@ export const PracticeHistoryModal: React.FC<PracticeHistoryModalProps> = ({
                     >
                       <div className="history-item-main">
                         <div className="history-item-title">
-                          <strong>{formatRecordActivity(rec, songs)}</strong>
+                          <strong>
+                            {formatPracticeActivityName(rec.activity, songs, {
+                              prefixExercise: true,
+                            })}
+                          </strong>
                           <span className="badge">{formatReadableDuration(rec.activeSeconds)}</span>
                           <span className="muted text-xs">
                             {formatDisplayDate(rec.localDate)} · {rec.source}

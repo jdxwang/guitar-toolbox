@@ -19,6 +19,7 @@ import type { SongSortBy } from './songFilter';
 import {
   AccentSoundIdSchema,
   BeatAccentSchema,
+  BpmSchema,
   ClickSoundIdSchema,
   MetronomeBeatUnitSchema,
   MetronomeSubdivisionSchema,
@@ -82,7 +83,7 @@ export const CreateSongInputSchema = z.object({
   key: SongKeySchema.nullable().optional(),
   tuningId: SafeIdSchema.nullable().optional(),
   capo: z.number().int().min(0).max(12).default(0),
-  targetBpm: z.number().int().min(20).max(300).nullable().optional(),
+  targetBpm: BpmSchema.nullable().optional(),
   timeSignature: TimeSignatureSchema.nullable().optional(),
   sections: z.array(SectionSchema).default([]),
   notes: z.string().default(''),
@@ -106,7 +107,7 @@ export type SaveCustomTuningInput = z.infer<typeof SaveCustomTuningInputSchema>;
 export const SaveMetronomePresetInputSchema = z.object({
   id: SafeIdSchema.optional(),
   name: z.string().trim().min(1).max(80),
-  bpm: z.number().int().min(20).max(300),
+  bpm: BpmSchema,
   timeSignature: TimeSignatureSchema,
   beatUnit: MetronomeBeatUnitSchema,
   accents: z.array(BeatAccentSchema).min(1).max(MAX_TIME_SIGNATURE_BEATS),
@@ -120,13 +121,13 @@ export const SaveMetronomePresetInputSchema = z.object({
 export type SaveMetronomePresetInput = z.infer<typeof SaveMetronomePresetInputSchema>;
 
 export const BestTemposInputSchema = z.object({
-  perfect: z.number().int().min(20).max(300).nullable(),
-  clean: z.number().int().min(20).max(300).nullable(),
-  sloppy: z.number().int().min(20).max(300).nullable(),
+  perfect: BpmSchema.nullable(),
+  clean: BpmSchema.nullable(),
+  sloppy: BpmSchema.nullable(),
 });
 
 export const TempoSegmentInputSchema = z.object({
-  bpm: z.number().int().min(20).max(300),
+  bpm: BpmSchema,
   seconds: z.number().int().min(0),
 });
 

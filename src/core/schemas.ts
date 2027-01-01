@@ -1,13 +1,16 @@
 import { z } from 'zod';
 import {
   CURRENT_SCHEMA_VERSION,
+  MAX_BPM,
   MAX_TIME_SIGNATURE_BEATS,
+  MIN_BPM,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
 } from './constants';
 
 const SchemaVersionSchema = z.number().int().min(1).max(CURRENT_SCHEMA_VERSION);
+export const BpmSchema = z.number().int().min(MIN_BPM).max(MAX_BPM);
 
 export const SafeIdSchema = z
   .string()
@@ -53,8 +56,8 @@ export const AccentSoundIdSchema = z.enum(['high-woodblock', 'bell', 'rim', 'hig
 
 export const SpeedTrainerConfigSchema = z.object({
   enabled: z.boolean().default(false),
-  startBpm: z.number().int().min(20).max(300).default(80),
-  endBpm: z.number().int().min(20).max(300).default(120),
+  startBpm: BpmSchema.default(80),
+  endBpm: BpmSchema.default(120),
   stepBpm: z.number().int().min(1).max(50).default(5),
   barsPerStep: z.number().int().min(1).max(64).default(4),
   endBehavior: z.enum(['hold', 'stop']).default('hold'),
@@ -69,7 +72,7 @@ export const MutedBarsConfigSchema = z.object({
 export const MetronomePresetSchema = z.object({
   id: SafeIdSchema,
   name: z.string().trim().min(1).max(80),
-  bpm: z.number().int().min(20).max(300),
+  bpm: BpmSchema,
   timeSignature: TimeSignatureSchema,
   beatUnit: MetronomeBeatUnitSchema.default('bottom'),
   accents: z.array(BeatAccentSchema).min(1).max(MAX_TIME_SIGNATURE_BEATS),
@@ -132,7 +135,7 @@ export const SectionSchema = z.object({
   id: SafeIdSchema,
   name: z.string().min(1),
   page: z.number().int().min(1).nullable().optional(),
-  targetBpm: z.number().int().min(20).max(300).nullable().optional(),
+  targetBpm: BpmSchema.nullable().optional(),
 });
 export type SongSection = z.infer<typeof SectionSchema>;
 
@@ -145,7 +148,7 @@ export const SongRecordSchema = z.object({
   key: SongKeySchema.nullable().optional(),
   tuningId: SafeIdSchema.nullable().optional(),
   capo: z.number().int().min(0).max(12).default(0),
-  targetBpm: z.number().int().min(20).max(300).nullable().optional(),
+  targetBpm: BpmSchema.nullable().optional(),
   timeSignature: TimeSignatureSchema.nullable().optional(),
   sections: z.array(SectionSchema).default([]),
   notes: z.string().default(''),
@@ -180,14 +183,14 @@ export const PracticeRecordSchema = z.object({
   activeSeconds: z.number().int().min(0),
   tempoSegments: z.array(
     z.object({
-      bpm: z.number().int().min(20).max(300),
+      bpm: BpmSchema,
       seconds: z.number().int().min(0),
     })
   ),
   bestTempos: z.object({
-    perfect: z.number().int().min(20).max(300).nullable(),
-    clean: z.number().int().min(20).max(300).nullable(),
-    sloppy: z.number().int().min(20).max(300).nullable(),
+    perfect: BpmSchema.nullable(),
+    clean: BpmSchema.nullable(),
+    sloppy: BpmSchema.nullable(),
   }),
   comment: z.string().default(''),
   updatedAt: z.string().datetime(),
@@ -218,7 +221,7 @@ export const PracticeDraftRecordSchema = z.object({
   localDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   activeMs: z.number().min(0),
   tempoMsByBpm: z.record(z.string(), z.number().min(0)),
-  tempoOrder: z.array(z.number().int().min(20).max(300)),
+  tempoOrder: z.array(BpmSchema),
 });
 
 /** Identifies a library on this computer. The ID stays the same if the folder moves. */
@@ -293,7 +296,7 @@ const DEFAULT_SAVED_MUTED_BARS = {
 };
 
 export const SavedMetronomeSetupSchema = z.object({
-  bpm: z.number().int().min(20).max(300).catch(120),
+  bpm: BpmSchema.catch(120),
   timeSignature: TimeSignatureSchema.catch({ beats: 4, unit: 4 }),
   beatUnit: MetronomeBeatUnitSchema.catch('bottom'),
   accents: z
