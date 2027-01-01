@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
-import { SCALES } from '../../core/constants';
-import { getAllTunings } from '../../core/musicTheory';
+import { getAllTunings, SCALE_DEFINITIONS } from '../../core/musicTheory';
 import {
   clampSongPage,
   computeSinglePageScale,
@@ -1093,7 +1092,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const pageIndicator = formatPageIndicator(viewState.page, totalPages, viewState.viewMode);
 
   const scaleName = song.key
-    ? (SCALES.find((s) => s.id === song.key?.scaleId)?.name ?? song.key.scaleId)
+    ? (SCALE_DEFINITIONS.find((s) => s.id === song.key?.scaleId)?.name ?? song.key.scaleId)
     : null;
   const allTunings = useMemo(() => getAllTunings(customTunings), [customTunings]);
   const tuningMeta = song.tuningId

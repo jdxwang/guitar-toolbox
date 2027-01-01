@@ -1,14 +1,13 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   MAX_TIME_SIGNATURE_BEATS,
-  SCALES,
   TIME_SIGNATURE_UNITS,
   TONICS,
   type TimeSignatureUnit,
 } from '../../core/constants';
 import { formatUserError } from '../../core/errorFormat';
 import type { CreateSongInput, UpdateSongInput } from '../../core/ipc';
-import { getAllTunings } from '../../core/musicTheory';
+import { getAllTunings, SCALE_DEFINITIONS } from '../../core/musicTheory';
 import type { CustomTuning, DocumentRecord, SongRecord, SongSection } from '../../core/schemas';
 import { useUnsavedChanges } from '../lib/unsavedChanges';
 import { Modal } from './Modal';
@@ -635,7 +634,7 @@ export const SongEditorModal: React.FC<SongEditorModalProps> = ({
                 disabled={!tonic}
                 onChange={(e) => setScaleId(e.target.value)}
               >
-                {SCALES.map((s) => (
+                {SCALE_DEFINITIONS.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>

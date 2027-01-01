@@ -1,8 +1,7 @@
-import { MAX_TIME_SIGNATURE_BEATS } from './constants';
+import { MAX_BPM, MAX_TIME_SIGNATURE_BEATS, MIN_BPM } from './constants';
 import type { TimeSignature } from './schemas';
 
-export const MIN_BPM = 20;
-export const MAX_BPM = 300;
+export { MAX_BPM, MIN_BPM };
 export const DEFAULT_BPM = 120;
 export const MIN_COUNT_IN_BARS = 0;
 export const MAX_COUNT_IN_BARS = 4;
@@ -68,6 +67,14 @@ export interface AdvanceResult {
 export function clampBpm(bpm: number): number {
   if (!Number.isFinite(bpm)) return DEFAULT_BPM;
   return Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(bpm)));
+}
+
+export function parseOptionalBpm(text: string): number | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(n)) return null;
+  return clampBpm(n);
 }
 
 export function clampCountInBars(bars: number): number {

@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { formatUserError } from '../../core/errorFormat';
 import type { SavePracticeRecordInput } from '../../core/ipc';
-import { clampBpm } from '../../core/metronome';
+import { parseOptionalBpm } from '../../core/metronome';
 import {
   formatDuration,
+  formatPracticeActivityName,
   getHighestTempoUsed,
   parseDurationInput,
   type FinalizedDraft,
@@ -29,29 +30,6 @@ interface EditableDraftRow {
   sloppyText: string;
   comment: string;
   confirmDiscard: boolean;
-}
-
-function parseOptionalBpm(text: string): number | null {
-  const trimmed = text.trim();
-  if (!trimmed) return null;
-  const n = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(n)) return null;
-  return clampBpm(n);
-}
-
-function describeActivity(draft: FinalizedDraft, songs: SongRecord[]): string {
-  if (draft.activity.type === 'exercise') {
-    return draft.activity.name;
-  }
-  const songId = draft.activity.songId;
-  const sectionId = draft.activity.sectionId;
-  const song = songs.find((s) => s.id === songId);
-  if (!song) return 'Unknown song';
-  if (sectionId) {
-    const sec = song.sections.find((s) => s.id === sectionId);
-    return sec ? `${song.title} — ${sec.name}` : song.title;
-  }
-  return song.title;
 }
 
 export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
@@ -219,7 +197,7 @@ export const PracticeSaveModal: React.FC<PracticeSaveModalProps> = ({
               >
                 <div className="practice-draft-header">
                   <div>
-                    <strong>{describeActivity(row.draft, songs)}</strong>
+                    <strong>{formatPracticeActivityName(row.draft.activity, songs)}</strong>
                     <div className="muted text-xs">
                       {row.draft.localDate}
                       {row.draft.tempoSegments.length > 0

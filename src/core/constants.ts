@@ -27,31 +27,6 @@ export const TONICS = [
   'B',
 ] as const;
 
-export interface ScaleMetadata {
-  id: string;
-  name: string;
-}
-
-export const SCALES: readonly ScaleMetadata[] = [
-  { id: 'major', name: 'Major (Ionian)' },
-  { id: 'natural-minor', name: 'Natural Minor (Aeolian)' },
-  { id: 'harmonic-minor', name: 'Harmonic Minor' },
-  { id: 'melodic-minor', name: 'Melodic Minor (ascending)' },
-  { id: 'major-pentatonic', name: 'Major Pentatonic' },
-  { id: 'minor-pentatonic', name: 'Minor Pentatonic' },
-  { id: 'major-blues', name: 'Major Blues' },
-  { id: 'minor-blues', name: 'Minor Blues' },
-  { id: 'dorian', name: 'Dorian' },
-  { id: 'phrygian', name: 'Phrygian' },
-  { id: 'lydian', name: 'Lydian' },
-  { id: 'mixolydian', name: 'Mixolydian' },
-  { id: 'locrian', name: 'Locrian' },
-  { id: 'phrygian-dominant', name: 'Phrygian Dominant' },
-  { id: 'whole-tone', name: 'Whole-Tone' },
-  { id: 'diminished-whole-half', name: 'Diminished (Whole-Half)' },
-  { id: 'diminished-half-whole', name: 'Diminished (Half-Whole)' },
-] as const;
-
 export interface TuningMetadata {
   id: string;
   name: string;
@@ -71,6 +46,8 @@ export const BUILT_IN_TUNINGS: readonly TuningMetadata[] = [
   { id: 'open-d', name: 'Open D', notes: 'D A D F♯ A D', writtenShift: 0 },
 ] as const;
 
+export const MIN_BPM = 20;
+export const MAX_BPM = 300;
 export const MAX_TIME_SIGNATURE_BEATS = 24;
 export const TIME_SIGNATURE_UNITS = [2, 4, 8, 16] as const;
 export type TimeSignatureUnit = (typeof TIME_SIGNATURE_UNITS)[number];
