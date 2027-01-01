@@ -907,7 +907,14 @@ function registerIpcHandlers(): void {
     const queue = await localPractice
       .getPendingStatus(libraryRef)
       .catch(() => ({ pendingCount: 0, conflicts: [] }));
-    return { status: 'saved' as const, records: merged, ...queue };
+    const updatedState = store.getState();
+    return {
+      status: 'saved' as const,
+      records: merged,
+      lastPractisedBpmBySongId: updatedState?.lastPractisedBpmBySongId ?? {},
+      songIdsWithHistory: updatedState?.songIdsWithHistory ?? [],
+      ...queue,
+    };
   }
 
   ipcMain.handle('practice:saveRecords', async (_event, rawInputs: unknown) => {
