@@ -6,7 +6,8 @@ import {
   toPosixRelativePath,
 } from '../../src/core/filename';
 import { filterAndSortSongs } from '../../src/core/songFilter';
-import type { SongRecord } from '../../src/core/schemas';
+import { TempoSegmentInputSchema } from '../../src/core/ipc';
+import { SectionSchema, type SongRecord } from '../../src/core/schemas';
 
 describe('filename utilities', () => {
   it('strips Windows-forbidden characters and normalizes Unicode to NFC', () => {
@@ -104,5 +105,27 @@ describe('formatAppVersion', () => {
       'v0.5.0-dev (ea0b3eb)'
     );
     expect(formatAppVersion('0.5.0', { isRelease: false, commit: null })).toBe('v0.5.0-dev');
+  });
+});
+
+describe('BPM schema bounds', () => {
+  it('accepts 20 and 300 BPM and rejects 19 and 301 BPM on library and input schemas', () => {
+    expect(SectionSchema.safeParse({ id: 'sec-1', name: 'Intro', targetBpm: 19 }).success).toBe(
+      false
+    );
+    expect(SectionSchema.safeParse({ id: 'sec-1', name: 'Intro', targetBpm: 20 }).success).toBe(
+      true
+    );
+    expect(SectionSchema.safeParse({ id: 'sec-1', name: 'Intro', targetBpm: 300 }).success).toBe(
+      true
+    );
+    expect(SectionSchema.safeParse({ id: 'sec-1', name: 'Intro', targetBpm: 301 }).success).toBe(
+      false
+    );
+
+    expect(TempoSegmentInputSchema.safeParse({ bpm: 19, seconds: 60 }).success).toBe(false);
+    expect(TempoSegmentInputSchema.safeParse({ bpm: 20, seconds: 60 }).success).toBe(true);
+    expect(TempoSegmentInputSchema.safeParse({ bpm: 300, seconds: 60 }).success).toBe(true);
+    expect(TempoSegmentInputSchema.safeParse({ bpm: 301, seconds: 60 }).success).toBe(false);
   });
 });

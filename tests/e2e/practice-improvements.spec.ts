@@ -258,3 +258,85 @@ test('Phase 4: local persistence across restart, preset update, record date move
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Saving practice updates last practised BPM and blocks song deletion immediately without restart', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-phase9-summary-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const libraryDir = path.join(tmpRoot, 'Library');
+  const pdfPath = path.join(tmpRoot, 'SummarySongs.pdf');
+
+  await createTestPdf(pdfPath, 4);
+
+  const app = await launchApp(userData);
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    await page.evaluate(async (srcPdf) => {
+      const imported = await window.guitarToolbox.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await window.guitarToolbox.createSong({
+        title: 'Alpha Tune',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 },
+        ],
+        targetBpm: 120,
+        capo: 0,
+        sections: [],
+        notes: '',
+      });
+      await window.guitarToolbox.createSong({
+        title: 'Beta Tune',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-2', type: 'pdf', documentId: imported.document.id, startPage: 3, endPage: 4 },
+        ],
+        targetBpm: 140,
+        capo: 0,
+        sections: [],
+        notes: '',
+      });
+    }, pdfPath);
+
+    await page.reload();
+    await expect(page.getByRole('button', { name: /Alpha Tune/ })).toBeVisible();
+
+    // Before practice history exists, Alpha Tune can be deleted
+    const alphaRow = page.locator('.song-row', { hasText: 'Alpha Tune' });
+    await alphaRow.getByRole('button', { name: 'Song actions' }).click();
+    await expect(alphaRow.getByRole('button', { name: 'Delete', exact: true })).toBeEnabled();
+    await page.keyboard.press('Escape');
+
+    // Select Alpha Tune (loads targetBpm 120), practise briefly, and save with Clean 94 BPM
+    await page.getByRole('button', { name: /Alpha Tune/ }).click();
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('120');
+
+    await page.getByTestId('timer-toggle').click();
+    await page.waitForTimeout(1100);
+    await page.getByTestId('timer-stop').click();
+    const saveModal = page.getByTestId('practice-save-modal');
+    await expect(saveModal).toBeVisible();
+    await saveModal.getByLabel('Clean tempo for record 1').fill('94');
+    await saveModal.getByRole('button', { name: /Save Record/ }).click();
+    await expect(saveModal).not.toBeVisible();
+
+    // Without restarting, Alpha Tune can no longer be deleted
+    await alphaRow.getByRole('button', { name: 'Song actions' }).click();
+    await expect(alphaRow.getByRole('button', { name: 'Delete', exact: true })).toBeDisabled();
+    await page.keyboard.press('Escape');
+
+    // Switch to Beta Tune (loads 140 BPM), then reselect Alpha Tune -> loads 94 BPM without restart
+    await page.getByRole('button', { name: /Beta Tune/ }).click();
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('140');
+    await page.getByRole('button', { name: /Alpha Tune/ }).click();
+    await expect(page.getByTestId('metronome-bpm-input')).toHaveValue('94');
+  } finally {
+    await app.close().catch(() => {});
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
