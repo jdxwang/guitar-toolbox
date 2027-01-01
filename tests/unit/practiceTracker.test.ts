@@ -6,6 +6,7 @@ import {
   extractDraftsFromRecovery,
   formatDisplayDate,
   formatDuration,
+  formatPracticeActivityName,
   formatReadableDuration,
   getHighestTempoUsed,
   mergePracticeRecords,
@@ -429,5 +430,46 @@ describe('Readable date and duration formatters', () => {
         process.env.TZ = prevTz;
       }
     }
+  });
+
+  it('formats practice activity names consistently for songs, sections, removed sections, unknown songs, and exercises', () => {
+    const songs = [
+      {
+        schemaVersion: 1,
+        id: 'song-1',
+        title: 'Autumn Leaves',
+        artist: 'Joseph Kosma',
+        attachments: [{ id: 'att-1', type: 'pdf' as const, documentId: 'doc-1', startPage: 1, endPage: 2 }],
+        capo: 0,
+        sections: [{ id: 'sec-solo', name: 'Solo' }],
+        notes: '',
+        archived: false,
+        updatedAt: '2026-12-24T00:00:00.000Z',
+      },
+    ];
+
+    expect(
+      formatPracticeActivityName({ type: 'song', songId: 'song-1', sectionId: null }, songs)
+    ).toBe('Autumn Leaves');
+    expect(
+      formatPracticeActivityName({ type: 'song', songId: 'song-1', sectionId: 'sec-solo' }, songs)
+    ).toBe('Autumn Leaves — Solo');
+    expect(
+      formatPracticeActivityName(
+        { type: 'song', songId: 'song-1', sectionId: 'sec-deleted' },
+        songs
+      )
+    ).toBe('Autumn Leaves — Removed section');
+    expect(
+      formatPracticeActivityName({ type: 'song', songId: 'missing-song', sectionId: null }, songs)
+    ).toBe('Unknown song');
+    expect(
+      formatPracticeActivityName({ type: 'exercise', name: 'Spider Walk' }, songs)
+    ).toBe('Spider Walk');
+    expect(
+      formatPracticeActivityName({ type: 'exercise', name: 'Spider Walk' }, songs, {
+        prefixExercise: true,
+      })
+    ).toBe('Exercise: Spider Walk');
   });
 });
