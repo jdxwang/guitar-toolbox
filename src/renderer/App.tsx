@@ -5,27 +5,17 @@ import type {
   CreateSongInput,
   LibraryState,
   OpenLibraryResult,
-  PendingPracticeStatus,
   SaveCustomTuningInput,
-  SavePracticeRecordInput,
-  SavePracticeRecordsResult,
-  UpdatePracticeRecordInput,
   UpdateSongInput,
 } from '../core/ipc';
 import { SIDEBAR_DEFAULT_WIDTH } from '../core/constants';
 import { getAllTunings, type TuningDefinition } from '../core/musicTheory';
 import { docPageToSongPage } from '../core/pdfReader';
 import {
-  extractDraftsFromRecovery,
   formatDisplayDate,
   formatDuration,
   formatPracticeActivityName,
   formatReadableDuration,
-  PracticeTimerEngine,
-  type FinalizedDraft,
-  type PracticeActivity,
-  type RecoverySnapshot,
-  type TimerStatus,
 } from '../core/practiceTracker';
 import { buildLastPractisedBySongId } from '../core/progress';
 import {
@@ -33,7 +23,6 @@ import {
   type DocumentRecord,
   type FretboardDisplayOptions,
   type LibraryLock,
-  type LibraryRef,
   type MetronomePreset,
   type PracticeRecord,
   type SelectedSongRef,
@@ -60,11 +49,8 @@ import { SidebarResizer } from './components/SidebarResizer';
 import { SongEditorModal } from './components/SongEditorModal';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { useMetronome } from './hooks/useMetronome';
+import { usePracticeSession } from './hooks/usePracticeSession';
 import { isMetronomePanelControlKey, isTextEntryTarget } from './lib/keyboard';
-
-function toLibraryRef(library: LibraryState): LibraryRef {
-  return { libraryId: library.meta.libraryId, libraryPath: library.libraryPath };
-}
 
 function formatAppDataReadError(err: unknown, label: string): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -119,8 +105,6 @@ export const App: React.FC = () => {
   } | null>(null);
   const [deleteConfirmPreset, setDeleteConfirmPreset] = useState<MetronomePreset | null>(null);
   const [updateConfirmPreset, setUpdateConfirmPreset] = useState<MetronomePreset | null>(null);
-  const [switchLibraryPrompt, setSwitchLibraryPrompt] = useState(false);
-  const [pendingSwitchAfterSave, setPendingSwitchAfterSave] = useState(false);
   const [editorState, setEditorState] = useState<
     // lastAdded: saved with Save & Add Another, and opened once the editor closes
     | { mode: 'create'; initialDocumentId?: string; lastAdded?: SongRecord }
@@ -137,7 +121,6 @@ export const App: React.FC = () => {
   const historyBtnRef = useRef<HTMLButtonElement>(null);
   const switchLibraryCancelRef = useRef<HTMLButtonElement>(null);
   const recoverSessionBtnRef = useRef<HTMLButtonElement>(null);
-  const cancelDiscardRecoveryRef = useRef<HTMLButtonElement>(null);
 
   // UI state
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -156,25 +139,7 @@ export const App: React.FC = () => {
   const [backupWarningExpanded, setBackupWarningExpanded] = useState(false);
   const [confirmResetSettings, setConfirmResetSettings] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  // Practice timer, recovery, pending queue, and history state
-  const timerEngineRef = useRef<PracticeTimerEngine>(new PracticeTimerEngine());
-  const [timerStatus, setTimerStatus] = useState<TimerStatus>('idle');
-  const [timerDisplaySeconds, setTimerDisplaySeconds] = useState(0);
-  const [startTimerWithMetronome, setStartTimerWithMetronome] = useState(false);
-  const [savePanelDrafts, setSavePanelDrafts] = useState<{
-    drafts: FinalizedDraft[];
-    isRecovery: boolean;
-  } | null>(null);
-  const [recoveryPrompt, setRecoveryPrompt] = useState<RecoverySnapshot | null>(null);
-  const [confirmDiscardRecovery, setConfirmDiscardRecovery] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [pendingPracticeCount, setPendingPracticeCount] = useState(0);
-  const [pendingPracticeError, setPendingPracticeError] = useState<string | null>(null);
-  const [practiceConflicts, setPracticeConflicts] = useState<PracticeRecord[]>([]);
-  const [discardConflictsPrompt, setDiscardConflictsPrompt] = useState<PracticeRecord[] | null>(
-    null
-  );
 
   // Fretboard drawer & explore state (exploring never alters the song until Save to song)
   const [fretboardOpen, setFretboardOpen] = useState(false);
@@ -197,9 +162,13 @@ export const App: React.FC = () => {
     ) => void
   >(() => {});
   const applySongToFretboardRef = useRef<(song: SongRecord) => void>(() => {});
-  const persistRecoveryNowRef = useRef<(lib: LibraryState | null) => void>(() => {});
-  const recoverySaveFailedRef = useRef(false);
-  const autoStartTimerOnMetronomeRef = useRef<(bpm: number) => void>(() => {});
+  const metronomePracticeCallbacksRef = useRef<{
+    onStateChange: (running: boolean, bpm: number) => void;
+    onBeforeStart: (bpm: number) => void;
+  }>({
+    onStateChange: () => {},
+    onBeforeStart: () => {},
+  });
 
   const {
     metronomeConfig,
@@ -238,12 +207,76 @@ export const App: React.FC = () => {
     setLibrary,
     configLoadedRef,
     onMetronomeStateChange: useCallback((running: boolean, bpm: number) => {
-      timerEngineRef.current.setMetronomeState(running, bpm, Date.now());
+      metronomePracticeCallbacksRef.current.onStateChange(running, bpm);
     }, []),
     onBeforeMetronomeStart: useCallback((bpm: number) => {
-      autoStartTimerOnMetronomeRef.current(bpm);
+      metronomePracticeCallbacksRef.current.onBeforeStart(bpm);
     }, []),
   });
+
+  const handleCompleteLibrarySwitch = useCallback(async () => {
+    setImportNotice(null);
+    await window.guitarToolbox.closeLibrary();
+    setLibrary(null);
+    setSelectedSongId(null);
+    setSelectedSectionId('');
+    setSelectedPresetId('');
+  }, [setSelectedPresetId]);
+
+  const {
+    timerStatus,
+    timerDisplaySeconds,
+    startTimerWithMetronome,
+    setStartTimerWithMetronome,
+    savePanelDrafts,
+    recoveryPrompt,
+    confirmDiscardRecovery,
+    setConfirmDiscardRecovery,
+    cancelDiscardRecoveryRef,
+    pendingPracticeCount,
+    pendingPracticeError,
+    practiceConflicts,
+    discardConflictsPrompt,
+    setDiscardConflictsPrompt,
+    switchLibraryPrompt,
+    setSwitchLibraryPrompt,
+    onMetronomeStateChange,
+    onBeforeMetronomeStart,
+    handleLibraryOpened,
+    switchActivityIfActive,
+    handleToggleTimer,
+    handleStopTimer,
+    handleToggleStartTimerWithMetronome,
+    handleSwitchLibrary,
+    handleDiscardAndSwitchLibrary,
+    handleReviewAndSwitchLibrary,
+    handleSaveSessionRecords,
+    handleDiscardSession,
+    handleRecoverSession,
+    handleConfirmDiscardRecovery,
+    handleCreateManualRecord,
+    handleUpdatePracticeRecord,
+    handleDeletePracticeRecord,
+    handleRetryPendingPractice,
+    handleConfirmDiscardConflicts,
+    getUnsavedPracticeDrafts,
+  } = usePracticeSession({
+    library,
+    setLibrary,
+    selectedSongId,
+    selectedSectionId,
+    getActiveBpm,
+    setActionError,
+    formatAppDataReadError,
+    onCompleteLibrarySwitch: handleCompleteLibrarySwitch,
+  });
+
+  useEffect(() => {
+    metronomePracticeCallbacksRef.current = {
+      onStateChange: onMetronomeStateChange,
+      onBeforeStart: onBeforeMetronomeStart,
+    };
+  }, [onMetronomeStateChange, onBeforeMetronomeStart]);
 
   useEffect(() => {
     libraryRef.current = library;
@@ -254,12 +287,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     return window.guitarToolbox.onImportStarted(() => setImporting(true));
   }, []);
-
-  useEffect(() => {
-    if (recoveryPrompt && confirmDiscardRecovery) {
-      cancelDiscardRecoveryRef.current?.focus();
-    }
-  }, [recoveryPrompt, confirmDiscardRecovery]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -276,135 +303,77 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const applyPendingStatus = useCallback((status: PendingPracticeStatus) => {
-    setPendingPracticeCount(status.pendingCount);
-    setPracticeConflicts(status.conflicts);
-  }, []);
+  const handleOpenResult = useCallback(
+    (result: OpenLibraryResult) => {
+      setOpenError(null);
+      setMissingLibrary(null);
+      setLockPrompt(null);
+      setNewerSchemaPrompt(null);
+      setActionError(null);
+      setConfirmResetSettings(false);
+      setBackupWarningExpanded(false);
 
-  const handleRetryPendingPractice = useCallback(async () => {
-    try {
-      const res = await window.guitarToolbox.flushPendingPractice();
-      applyPendingStatus(res);
-      setPendingPracticeError(res.errorMessage ?? null);
-      if (res.flushedCount > 0 && res.practiceRecords) {
-        setLibrary((prev) =>
-          prev
-            ? {
-                ...prev,
-                practiceRecords: res.practiceRecords ?? prev.practiceRecords,
-                lastPractisedBpmBySongId:
-                  res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
-                songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
-              }
-            : prev
-        );
-      }
-    } catch (err) {
-      setPendingPracticeError(formatUserError(err, 'Could not retry saving pending practice.'));
-    }
-  }, [applyPendingStatus]);
-
-  const handleOpenResult = useCallback((result: OpenLibraryResult) => {
-    setOpenError(null);
-    setMissingLibrary(null);
-    setLockPrompt(null);
-    setNewerSchemaPrompt(null);
-    setActionError(null);
-    setConfirmResetSettings(false);
-    setBackupWarningExpanded(false);
-
-    if (result.status === 'opened') {
-      setLibrary(result.state);
-      setManualPath(result.state.libraryPath);
-      const currentId = selectedSongIdRef.current;
-      const keepCurrent =
-        currentId !== null && result.state.songs.some((s) => s.id === currentId);
-      if (!keepCurrent) {
-        const saved = savedSelectedSongRef.current;
-        const restored =
-          saved && saved.libraryId === result.state.meta.libraryId
-            ? result.state.songs.find((s) => s.id === saved.songId) ?? null
-            : null;
-        if (restored) {
-          setSelectedSongId(restored.id);
-          setSelectedSectionId('');
-          applySongToMetronomeRef.current(restored, result.state, {
-            preserveMatchingSignature: true,
-          });
-          applySongToFretboardRef.current(restored);
-          if (timerEngineRef.current.getStatus() !== 'idle') {
-            timerEngineRef.current.switchActivity(
-              { type: 'song', songId: restored.id, sectionId: null },
-              Date.now()
-            );
-            persistRecoveryNowRef.current(result.state);
+      if (result.status === 'opened') {
+        setLibrary(result.state);
+        setManualPath(result.state.libraryPath);
+        const currentId = selectedSongIdRef.current;
+        const keepCurrent =
+          currentId !== null && result.state.songs.some((s) => s.id === currentId);
+        let restoredSongId: string | null = null;
+        if (!keepCurrent) {
+          const saved = savedSelectedSongRef.current;
+          const restored =
+            saved && saved.libraryId === result.state.meta.libraryId
+              ? result.state.songs.find((s) => s.id === saved.songId) ?? null
+              : null;
+          if (restored) {
+            restoredSongId = restored.id;
+            setSelectedSongId(restored.id);
+            setSelectedSectionId('');
+            applySongToMetronomeRef.current(restored, result.state, {
+              preserveMatchingSignature: true,
+            });
+            applySongToFretboardRef.current(restored);
+          } else {
+            setSelectedSongId(null);
+            setSelectedSectionId('');
           }
-        } else {
-          setSelectedSongId(null);
-          setSelectedSectionId('');
         }
-      }
-      // While the timer is active, the snapshot is a copy of the session still in progress
-      if (timerEngineRef.current.getStatus() === 'idle') {
-        const openedRef = toLibraryRef(result.state);
-        void window.guitarToolbox
-          .loadRecoverySnapshot(openedRef)
-          .then(async (snap) => {
-            if (timerEngineRef.current.getStatus() !== 'idle') return;
-            if (snap && extractDraftsFromRecovery(snap).length === 0) {
-              setRecoveryPrompt(null);
-              await window.guitarToolbox.clearRecoverySnapshot(openedRef);
-              return;
-            }
-            setRecoveryPrompt(snap);
-          })
-          .catch((err) => {
-            setActionError(formatAppDataReadError(err, 'practice recovery data'));
-          });
-      }
-      void window.guitarToolbox
-        .getPendingPracticeStatus()
-        .then(async (status) => {
-          applyPendingStatus(status);
-          if (status.pendingCount > 0) await handleRetryPendingPractice();
-        })
-        .catch((err) => {
-          setActionError(
-            formatAppDataReadError(err, 'pending practice records (pending-practice.json)')
-          );
-        });
-      return;
-    }
-    // With a library open, the welcome screen is hidden, so use the banner instead
-    const isLibraryOpen = libraryRef.current !== null;
-    const showOpenError = isLibraryOpen ? setActionError : setOpenError;
-    if (result.status === 'not_found') {
-      if (isLibraryOpen) {
-        setActionError(`Could not reopen the library. ${result.reason}`);
+        handleLibraryOpened(result.state, restoredSongId);
         return;
       }
-      setMissingLibrary({ libraryPath: result.libraryPath, reason: result.reason });
-      return;
-    }
-    if (result.status === 'locked') {
-      setLockPrompt({ libraryPath: result.libraryPath, lock: result.lock });
-      return;
-    }
-    if (result.status === 'newer_schema') {
-      setNewerSchemaPrompt({
-        libraryPath: result.libraryPath,
-        foundVersion: result.foundVersion,
-      });
-      return;
-    }
-    if (result.status === 'inside_git_repo') {
-      showOpenError(
-        'The chosen library folder is inside a Git repository. Choose a folder outside any Git repository so private PDFs and practice data are never committed.'
-      );
-      return;
-    }
-    showOpenError(result.message);
-  }, [applyPendingStatus, handleRetryPendingPractice]);
+      // With a library open, the welcome screen is hidden, so use the banner instead
+      const isLibraryOpen = libraryRef.current !== null;
+      const showOpenError = isLibraryOpen ? setActionError : setOpenError;
+      if (result.status === 'not_found') {
+        if (isLibraryOpen) {
+          setActionError(`Could not reopen the library. ${result.reason}`);
+          return;
+        }
+        setMissingLibrary({ libraryPath: result.libraryPath, reason: result.reason });
+        return;
+      }
+      if (result.status === 'locked') {
+        setLockPrompt({ libraryPath: result.libraryPath, lock: result.lock });
+        return;
+      }
+      if (result.status === 'newer_schema') {
+        setNewerSchemaPrompt({
+          libraryPath: result.libraryPath,
+          foundVersion: result.foundVersion,
+        });
+        return;
+      }
+      if (result.status === 'inside_git_repo') {
+        showOpenError(
+          'The chosen library folder is inside a Git repository. Choose a folder outside any Git repository so private PDFs and practice data are never committed.'
+        );
+        return;
+      }
+      showOpenError(result.message);
+    },
+    [handleLibraryOpened]
+  );
 
   const openLibraryPath = useCallback(
     async (
@@ -502,230 +471,7 @@ export const App: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [handleOpenResult, restoreMetronomeSetup, setVolume]);
-
-  const getCurrentActivity = useCallback(
-    (songId: string | null = selectedSongId, sectionId: string = selectedSectionId): PracticeActivity => {
-      if (songId) {
-        return {
-          type: 'song',
-          songId,
-          sectionId: sectionId || null,
-        };
-      }
-      return { type: 'exercise', name: 'General practice' };
-    },
-    [selectedSongId, selectedSectionId]
-  );
-
-  const persistRecoveryNow = useCallback((lib: LibraryState | null) => {
-    if (!lib) return;
-    const snap = timerEngineRef.current.exportRecoverySnapshot(toLibraryRef(lib), Date.now());
-    if (snap) {
-      void window.guitarToolbox
-        .saveRecoverySnapshot(snap)
-        .then(() => {
-          recoverySaveFailedRef.current = false;
-        })
-        .catch(() => {
-          if (!recoverySaveFailedRef.current) {
-            recoverySaveFailedRef.current = true;
-            setActionError(
-              "Your practice session can't be backed up on this computer. Save it before closing the app."
-            );
-          }
-        });
-    }
-  }, []);
-
-  useEffect(() => {
-    persistRecoveryNowRef.current = persistRecoveryNow;
-  }, [persistRecoveryNow]);
-
-  const clearRecovery = useCallback(async (lib: LibraryState | null) => {
-    if (!lib) return;
-    await window.guitarToolbox.clearRecoverySnapshot(toLibraryRef(lib)).catch(() => {});
-  }, []);
-
-  const handleToggleTimer = useCallback(() => {
-    if (!library || library.readOnlyReason) return;
-    const timer = timerEngineRef.current;
-    const now = Date.now();
-    if (timer.getStatus() === 'running') {
-      timer.pause(now);
-      setTimerStatus('paused');
-      setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
-      persistRecoveryNow(library);
-    } else {
-      const bpm = getActiveBpm();
-      timer.start(getCurrentActivity(), now, bpm);
-      setTimerStatus('running');
-      setTimerDisplaySeconds(timer.getTotalActiveSeconds(now));
-      persistRecoveryNow(library);
-    }
-  }, [library, getCurrentActivity, persistRecoveryNow, getActiveBpm]);
-
-  const handleStopTimer = useCallback(() => {
-    const timer = timerEngineRef.current;
-    if (timer.getStatus() === 'idle') return;
-    const drafts = timer.stop(Date.now());
-    setTimerStatus('idle');
-    setTimerDisplaySeconds(0);
-    if (drafts.length > 0) {
-      setSavePanelDrafts({ drafts, isRecovery: false });
-    } else {
-      void clearRecovery(library);
-    }
-  }, [library, clearRecovery]);
-
-  useEffect(() => {
-    autoStartTimerOnMetronomeRef.current = (bpm: number) => {
-      if (
-        startTimerWithMetronome &&
-        library &&
-        !library.readOnlyReason &&
-        timerEngineRef.current.getStatus() === 'idle'
-      ) {
-        const now = Date.now();
-        timerEngineRef.current.start(getCurrentActivity(), now, bpm);
-        setTimerStatus('running');
-        setTimerDisplaySeconds(0);
-        persistRecoveryNow(library);
-      }
-    };
-  }, [startTimerWithMetronome, library, getCurrentActivity, persistRecoveryNow]);
-
-  // Timer display ticker (250 ms) & 10-second local crash recovery
-  useEffect(() => {
-    if (timerStatus === 'idle' || !library) return;
-    const displayInterval = window.setInterval(() => {
-      if (timerEngineRef.current.getStatus() === 'running') {
-        setTimerDisplaySeconds(timerEngineRef.current.getTotalActiveSeconds(Date.now()));
-      }
-    }, 250);
-    const recoveryInterval = window.setInterval(() => {
-      persistRecoveryNow(library);
-    }, 10_000);
-    return () => {
-      window.clearInterval(displayInterval);
-      window.clearInterval(recoveryInterval);
-    };
-  }, [timerStatus, library, persistRecoveryNow]);
-
-  // Pause timer automatically when computer sleeps (never on mouse/keyboard inactivity)
-  useEffect(() => {
-    return window.guitarToolbox.onPowerSuspend((suspendMs) => {
-      const timer = timerEngineRef.current;
-      if (timer.getStatus() === 'running') {
-        timer.pauseForSleep(suspendMs);
-        setTimerStatus('paused');
-        setTimerDisplaySeconds(timer.getTotalActiveSeconds(suspendMs));
-        persistRecoveryNow(library);
-      }
-    });
-  }, [library, persistRecoveryNow]);
-
-  // Retry queued practice records every 5 seconds while disconnected (skip while read-only)
-  useEffect(() => {
-    if (pendingPracticeCount <= 0 || !library || library.readOnlyReason) return;
-    const retryTimer = window.setInterval(() => {
-      void handleRetryPendingPractice();
-    }, 5000);
-    return () => window.clearInterval(retryTimer);
-  }, [pendingPracticeCount, library, handleRetryPendingPractice]);
-
-  const applyPracticeSaveResult = useCallback(
-    (res: SavePracticeRecordsResult) => {
-      applyPendingStatus(res);
-      setPendingPracticeError(res.status === 'queued' ? (res.errorMessage ?? 'Library folder unreachable.') : null);
-      if (res.status === 'saved') {
-        setLibrary((prev) =>
-          prev
-            ? {
-                ...prev,
-                practiceRecords: res.records,
-                songIdsWithHistory: res.songIdsWithHistory ?? prev.songIdsWithHistory,
-                lastPractisedBpmBySongId:
-                  res.lastPractisedBpmBySongId ?? prev.lastPractisedBpmBySongId,
-              }
-            : prev
-        );
-      }
-    },
-    [applyPendingStatus]
-  );
-
-  const performSwitchLibrary = useCallback(async () => {
-    if (timerEngineRef.current.getStatus() !== 'idle') {
-      timerEngineRef.current.stop(Date.now());
-    }
-    setTimerStatus('idle');
-    setTimerDisplaySeconds(0);
-    setSavePanelDrafts(null);
-    setRecoveryPrompt(null);
-    setConfirmDiscardRecovery(false);
-    setSwitchLibraryPrompt(false);
-    setPendingSwitchAfterSave(false);
-    setPendingPracticeCount(0);
-    setPendingPracticeError(null);
-    setPracticeConflicts([]);
-    setImportNotice(null);
-    await window.guitarToolbox.closeLibrary();
-    setLibrary(null);
-    setSelectedSongId(null);
-    setSelectedSectionId('');
-    setSelectedPresetId('');
-  }, [setSelectedPresetId]);
-
-  const handleSaveSessionRecords = useCallback(
-    async (inputs: SavePracticeRecordInput[]) => {
-      const res = await window.guitarToolbox.savePracticeRecords(inputs);
-      applyPracticeSaveResult(res);
-      await clearRecovery(library);
-      setSavePanelDrafts(null);
-      if (pendingSwitchAfterSave) {
-        await performSwitchLibrary();
-      }
-    },
-    [applyPracticeSaveResult, clearRecovery, library, pendingSwitchAfterSave, performSwitchLibrary]
-  );
-
-  const handleDiscardSession = useCallback(() => {
-    setSavePanelDrafts(null);
-    void clearRecovery(library);
-    if (pendingSwitchAfterSave) {
-      void performSwitchLibrary();
-    }
-  }, [clearRecovery, library, pendingSwitchAfterSave, performSwitchLibrary]);
-
-  const handleCreateManualRecord = useCallback(
-    async (input: SavePracticeRecordInput) => {
-      const res = await window.guitarToolbox.savePracticeRecords([input]);
-      applyPracticeSaveResult(res);
-    },
-    [applyPracticeSaveResult]
-  );
-
-  const handleUpdatePracticeRecord = useCallback(
-    async (input: UpdatePracticeRecordInput) => {
-      const res = await window.guitarToolbox.updatePracticeRecord(input);
-      applyPracticeSaveResult(res);
-    },
-    [applyPracticeSaveResult]
-  );
-
-  const handleDeletePracticeRecord = useCallback(
-    async (recordId: string) => {
-      const res = await window.guitarToolbox.deletePracticeRecord(recordId);
-      applyPracticeSaveResult(res);
-    },
-    [applyPracticeSaveResult]
-  );
-
-  const handleToggleStartTimerWithMetronome = useCallback(async (enabled: boolean) => {
-    setStartTimerWithMetronome(enabled);
-    await window.guitarToolbox.setStartTimerWithMetronome(enabled).catch(() => {});
-  }, []);
+  }, [handleOpenResult, restoreMetronomeSetup, setStartTimerWithMetronome, setVolume]);
 
   const handleSaveCustomTuning = useCallback(async (input: SaveCustomTuningInput) => {
     const updatedTunings = await window.guitarToolbox.saveCustomTuning(input);
@@ -810,19 +556,6 @@ export const App: React.FC = () => {
       setDeleteConfirmPreset(null);
     }
   }, [deleteConfirmPreset, handleDeletePreset]);
-
-  const handleConfirmDiscardConflicts = async () => {
-    if (!discardConflictsPrompt) return;
-    const versions = discardConflictsPrompt.map(({ id, revision }) => ({ id, revision }));
-    setActionError(null);
-    try {
-      applyPendingStatus(await window.guitarToolbox.discardPracticeConflicts(versions));
-    } catch (err) {
-      setActionError(formatUserError(err, 'Could not discard the unsaved practice.'));
-    } finally {
-      setDiscardConflictsPrompt(null);
-    }
-  };
 
   const renderConflictList = (records: PracticeRecord[]) => (
     <ul className="banner-list">
@@ -965,15 +698,9 @@ export const App: React.FC = () => {
       }
       applySongToMetronome(song, library);
       applySongToFretboard(song);
-      if (timerEngineRef.current.getStatus() !== 'idle') {
-        timerEngineRef.current.switchActivity(
-          { type: 'song', songId: song.id, sectionId: null },
-          Date.now()
-        );
-        persistRecoveryNow(library);
-      }
+      switchActivityIfActive({ type: 'song', songId: song.id, sectionId: null }, library);
     },
-    [library, applySongToMetronome, applySongToFretboard, persistRecoveryNow]
+    [library, applySongToMetronome, applySongToFretboard, switchActivityIfActive]
   );
 
   const handleChangeSortBy = useCallback((nextSortBy: SongSortBy) => {
@@ -1024,18 +751,6 @@ export const App: React.FC = () => {
     } catch (err) {
       setActionError(formatUserError(err, 'Could not reopen library.'));
     }
-  };
-
-  const handleSwitchLibrary = async () => {
-    if (timerEngineRef.current.getStatus() !== 'idle') {
-      setSwitchLibraryPrompt(true);
-      return;
-    }
-    if (savePanelDrafts) {
-      setPendingSwitchAfterSave(true);
-      return;
-    }
-    await performSwitchLibrary();
   };
 
   const handleRetryLoadSettings = async () => {
@@ -1150,13 +865,7 @@ export const App: React.FC = () => {
       applySongToFretboard(updated);
       if (selectedSectionId && !updated.sections.some((s) => s.id === selectedSectionId)) {
         setSelectedSectionId('');
-        if (timerEngineRef.current.getStatus() !== 'idle') {
-          timerEngineRef.current.switchActivity(
-            { type: 'song', songId: updated.id, sectionId: null },
-            Date.now()
-          );
-          persistRecoveryNow(library);
-        }
+        switchActivityIfActive({ type: 'song', songId: updated.id, sectionId: null }, library);
       }
     }
     setEditorState(null);
@@ -1174,17 +883,6 @@ export const App: React.FC = () => {
     } catch (err) {
       setActionError(formatUserError(err, 'Could not update archive status.'));
     }
-  };
-
-  const getUnsavedPracticeDrafts = () => {
-    const timer = timerEngineRef.current;
-    return [
-      timer.getCurrentDraft(),
-      ...timer.getCompletedDrafts(),
-      ...(savePanelDrafts?.drafts ?? []),
-      recoveryPrompt?.currentDraft,
-      ...(recoveryPrompt?.completedDrafts ?? []),
-    ];
   };
 
   const handleRequestDelete = (song: SongRecord) => {
@@ -1304,12 +1002,11 @@ export const App: React.FC = () => {
 
   const handleSelectSection = (sectionId: string) => {
     setSelectedSectionId(sectionId);
-    if (selectedSong && timerEngineRef.current.getStatus() !== 'idle') {
-      timerEngineRef.current.switchActivity(
+    if (selectedSong) {
+      switchActivityIfActive(
         { type: 'song', songId: selectedSong.id, sectionId: sectionId || null },
-        Date.now()
+        library
       );
-      persistRecoveryNow(library);
     }
     if (!selectedSong || !sectionId) return;
     const sec = selectedSong.sections.find((s) => s.id === sectionId);
@@ -2068,11 +1765,7 @@ export const App: React.FC = () => {
                   key="confirm-discard"
                   type="button"
                   className="btn btn-danger"
-                  onClick={() => {
-                    setRecoveryPrompt(null);
-                    setConfirmDiscardRecovery(false);
-                    void clearRecovery(library);
-                  }}
+                  onClick={handleConfirmDiscardRecovery}
                 >
                   Confirm Discard
                 </button>
@@ -2101,12 +1794,7 @@ export const App: React.FC = () => {
                   ref={recoverSessionBtnRef}
                   type="button"
                   className="btn btn-primary"
-                  onClick={() => {
-                    const drafts = extractDraftsFromRecovery(recoveryPrompt);
-                    setRecoveryPrompt(null);
-                    setConfirmDiscardRecovery(false);
-                    setSavePanelDrafts({ drafts, isRecovery: true });
-                  }}
+                  onClick={handleRecoverSession}
                 >
                   Recover Session
                 </button>
@@ -2147,32 +1835,14 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-danger"
-                onClick={() => {
-                  if (timerEngineRef.current.getStatus() !== 'idle') {
-                    timerEngineRef.current.stop(Date.now());
-                  }
-                  void clearRecovery(library);
-                  void performSwitchLibrary();
-                }}
+                onClick={handleDiscardAndSwitchLibrary}
               >
                 Discard &amp; Switch
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  setSwitchLibraryPrompt(false);
-                  const drafts = timerEngineRef.current.stop(Date.now());
-                  setTimerStatus('idle');
-                  setTimerDisplaySeconds(0);
-                  if (drafts.length > 0) {
-                    setPendingSwitchAfterSave(true);
-                    setSavePanelDrafts({ drafts, isRecovery: false });
-                  } else {
-                    void clearRecovery(library);
-                    void performSwitchLibrary();
-                  }
-                }}
+                onClick={handleReviewAndSwitchLibrary}
               >
                 Review &amp; Save
               </button>
