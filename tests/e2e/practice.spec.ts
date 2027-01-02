@@ -161,3 +161,119 @@ test('Practice timer & tracker: 90->100 BPM segments, section switch group, slee
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Auto-start timer with metronome, switching songs and sections mid-session, and switching library (cancel, discard, save)', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'gt-practice-switch-e2e-'));
+  const userData = path.join(tmpRoot, 'userData');
+  const libraryDir = path.join(tmpRoot, 'Library');
+  const pdfPath = path.join(tmpRoot, 'TwoSongs.pdf');
+
+  await createTestPdf(pdfPath, 4);
+
+  const app = await launchApp(userData);
+  try {
+    const page = await app.firstWindow();
+    await page.waitForLoadState('domcontentloaded');
+
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Create Library', exact: true }).click();
+    await expect(page.getByTestId('empty-selection')).toBeVisible();
+
+    await page.evaluate(async (srcPdf) => {
+      const imported = await window.guitarToolbox.importPdfFromPath!(srcPdf);
+      if (imported.status !== 'imported') throw new Error('Import failed');
+      await window.guitarToolbox.createSong({
+        title: 'First Song',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-1', type: 'pdf', documentId: imported.document.id, startPage: 1, endPage: 2 },
+        ],
+        capo: 0,
+        targetBpm: 92,
+        sections: [],
+        notes: '',
+      });
+      await window.guitarToolbox.createSong({
+        title: 'Second Song',
+        artist: 'Tester',
+        attachments: [
+          { id: 'att-2', type: 'pdf', documentId: imported.document.id, startPage: 3, endPage: 4 },
+        ],
+        capo: 0,
+        targetBpm: 110,
+        sections: [{ id: 'sec-chorus', name: 'Chorus', page: 4, targetBpm: 116 }],
+        notes: '',
+      });
+    }, pdfPath);
+
+    await page.reload();
+    await page.waitForLoadState('domcontentloaded');
+    await page.getByRole('button', { name: /First Song/ }).click();
+    await expect(page.getByTestId('pdf-reader')).toBeVisible();
+
+    // Enable "Start timer with metronome" and start metronome -> timer starts automatically
+    await page.getByTestId('bottom-menu-toggle').click();
+    await page.getByTestId('auto-timer-toggle').click();
+    await expect(page.getByTestId('auto-timer-toggle')).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+
+    await page.getByTestId('metronome-toggle').click();
+    await expect(page.getByTestId('metronome-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('timer-toggle')).toHaveText('Pause');
+    await page.waitForTimeout(1100);
+
+    // Switch to Second Song, then to its Chorus section -> 3 separate drafts in one session
+    await page.getByRole('button', { name: /Second Song/ }).click();
+    await page.waitForTimeout(1100);
+    await page.getByLabel('Section').selectOption('sec-chorus');
+    await page.waitForTimeout(1100);
+    await page.getByTestId('metronome-toggle').click();
+
+    // Switch library -> Cancel keeps session running
+    await page.getByTestId('bottom-menu-toggle').click();
+    await page.getByRole('button', { name: 'Switch Library' }).click();
+    const switchModal = page.getByTestId('switch-library-modal');
+    await expect(switchModal).toBeVisible();
+    await switchModal.getByRole('button', { name: 'Cancel' }).click();
+    await expect(switchModal).not.toBeVisible();
+    await expect(page.getByTestId('timer-toggle')).toHaveText('Pause');
+
+    // Switch library -> Review & Save shows all 3 records, saves them, and completes switch
+    await page.getByTestId('bottom-menu-toggle').click();
+    await page.getByRole('button', { name: 'Switch Library' }).click();
+    await expect(switchModal).toBeVisible();
+    await switchModal.getByRole('button', { name: 'Review & Save' }).click();
+
+    const saveModal = page.getByTestId('practice-save-modal');
+    await expect(saveModal).toBeVisible();
+    await expect(page.getByTestId('practice-draft-row-0')).toContainText('First Song');
+    await expect(page.getByTestId('practice-draft-row-1')).toContainText('Second Song');
+    await expect(page.getByTestId('practice-draft-row-2')).toContainText('Second Song — Chorus');
+    await saveModal.getByRole('button', { name: /Save All \(3\)/ }).click();
+    await expect(page.getByTestId('welcome-card')).toBeVisible();
+
+    // Reopen the library: all 3 records are in History
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.getByTestId('history-open')).toHaveAccessibleName('History (3)');
+
+    // Start a new session, then Switch Library -> Discard & Switch discards it without saving
+    await page.getByTestId('timer-toggle').click();
+    await expect(page.getByTestId('timer-toggle')).toHaveText('Pause');
+    await page.waitForTimeout(1100);
+    await page.getByTestId('bottom-menu-toggle').click();
+    await page.getByRole('button', { name: 'Switch Library' }).click();
+    await expect(switchModal).toBeVisible();
+    await switchModal.getByRole('button', { name: 'Discard & Switch' }).click();
+    await expect(page.getByTestId('welcome-card')).toBeVisible();
+
+    // Reopen library: still 3 records and no recovery prompt
+    await page.getByLabel('Or enter a library folder path').fill(libraryDir);
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(page.getByTestId('history-open')).toHaveAccessibleName('History (3)');
+    await expect(page.getByTestId('recovery-prompt-modal')).not.toBeVisible();
+  } finally {
+    await app.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
