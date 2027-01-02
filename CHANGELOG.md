@@ -4,6 +4,8 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+## [0.5.3] - 2027-01-02
+
 ### Fixed
 
 - Retrying a `settings.json` load when the file has an invalid format no longer repeats the "Could not load settings.json:" prefix in the error message or banner.
@@ -203,7 +205,8 @@ First release, for Mac (Apple silicon) and Windows (64-bit).
 
 - The app is unsigned, so your computer will warn you the first time you open it. See the [install steps](README.md#install).
 
-[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/jdxwang/guitar-toolbox/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/jdxwang/guitar-toolbox/compare/v0.4.2...v0.5.0
