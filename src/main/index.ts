@@ -20,7 +20,6 @@ import {
   UpdatePracticeRecordInputSchema,
   UpdateSongInputSchema,
   type AppConfigSnapshot,
-  type LibraryState,
 } from '../core/ipc';
 import {
   FretboardDisplayOptionsSchema,
@@ -32,9 +31,7 @@ import {
   SidebarWidthSchema,
   SongSortBySchema,
   SongViewStateSchema,
-  type LibraryRef,
   type LocalConfig,
-  type PracticeRecord,
 } from '../core/schemas';
 import { formatAppVersion, type AppBuildInfo } from '../core/appVersion';
 import { resolveVisibleWindowBounds } from '../core/windowBounds';
@@ -46,10 +43,14 @@ import {
   isAllowedRequestUrl,
 } from './appProtocol';
 import {
-  getPracticeRecordKey,
-  LibraryStore,
-  PracticeRecordConflictError,
-} from './storage/libraryStore';
+  deletePracticeRecord,
+  discardPracticeConflicts,
+  flushPendingPractice,
+  getPendingPracticeStatus,
+  saveNewPracticeRecords,
+  updatePracticeRecord,
+} from './practiceQueue';
+import { LibraryStore } from './storage/libraryStore';
 import { LocalConfigStore } from './storage/localConfig';
 import { LocalPracticeStore } from './storage/localPracticeStore';
 
@@ -147,10 +148,6 @@ async function getLibraryStore(): Promise<LibraryStore> {
     });
   }
   return libraryStore;
-}
-
-function toLibraryRef(state: LibraryState): LibraryRef {
-  return { libraryId: state.meta.libraryId, libraryPath: state.libraryPath };
 }
 
 function mustAskBeforeDiscarding(): boolean {
@@ -722,130 +719,32 @@ function registerIpcHandlers(): void {
     return store.deleteCustomTuning(tuningId);
   });
 
-  async function saveOrQueuePracticeRecords(records: PracticeRecord[]) {
-    const store = await getLibraryStore();
-    const state = store.getState();
-    if (!state) {
-      throw new Error('No library is currently open.');
-    }
-    const localPractice = getPracticeStore();
-    const libraryRef = toLibraryRef(state);
-    let merged: PracticeRecord[];
-    try {
-      merged = await store.appendPracticeRecords(records);
-    } catch (err) {
-      // Retrying can't resolve a conflict, so report it instead of queueing
-      if (err instanceof PracticeRecordConflictError) throw err;
-      await localPractice.enqueuePending(libraryRef, records);
-      return {
-        status: 'queued' as const,
-        records: state.practiceRecords,
-        ...(await localPractice.getPendingStatus(libraryRef)),
-        errorMessage:
-          err instanceof Error ? err.message : 'Could not reach the library folder to save.',
-      };
-    }
-    // The records are saved, so a queue problem must not look like a failed save
-    await localPractice.removeReplaced(libraryRef, records).catch((err: unknown) => {
-      console.error('Could not remove replaced practice records from the queue:', err);
-    });
-    const queue = await localPractice
-      .getPendingStatus(libraryRef)
-      .catch(() => ({ pendingCount: 0, conflicts: [] }));
-    const updatedState = store.getState();
-    return {
-      status: 'saved' as const,
-      records: merged,
-      lastPractisedBpmBySongId: updatedState?.lastPractisedBpmBySongId ?? {},
-      songIdsWithHistory: updatedState?.songIdsWithHistory ?? [],
-      ...queue,
-    };
-  }
-
   ipcMain.handle('practice:saveRecords', async (_event, rawInputs: unknown) => {
     const inputs = z.array(SavePracticeRecordInputSchema).min(1).parse(rawInputs);
-    const store = await getLibraryStore();
-    const records = store.buildNewPracticeRecords(inputs);
-    return saveOrQueuePracticeRecords(records);
+    return saveNewPracticeRecords(await getLibraryStore(), getPracticeStore(), inputs);
   });
 
   ipcMain.handle('practice:updateRecord', async (_event, rawInput: unknown) => {
     const input = UpdatePracticeRecordInputSchema.parse(rawInput);
-    const store = await getLibraryStore();
-    const record = store.buildUpdatedPracticeRecord(input);
-    return saveOrQueuePracticeRecords([record]);
+    return updatePracticeRecord(await getLibraryStore(), getPracticeStore(), input);
   });
 
   ipcMain.handle('practice:deleteRecord', async (_event, rawRecordId: unknown) => {
     const recordId = SafeIdSchema.parse(rawRecordId);
-    const store = await getLibraryStore();
-    const record = store.buildDeletedPracticeRecord(recordId);
-    return saveOrQueuePracticeRecords([record]);
+    return deletePracticeRecord(await getLibraryStore(), getPracticeStore(), recordId);
   });
 
   ipcMain.handle('practice:getPendingStatus', async () => {
-    const store = await getLibraryStore();
-    const state = store.getState();
-    if (!state) return { pendingCount: 0, conflicts: [] };
-    return getPracticeStore().getPendingStatus(toLibraryRef(state));
+    return getPendingPracticeStatus(await getLibraryStore(), getPracticeStore());
   });
 
   ipcMain.handle('practice:discardConflicts', async (_event, rawVersions: unknown) => {
     const versions = z.array(PracticeRecordVersionSchema).min(1).parse(rawVersions);
-    const store = await getLibraryStore();
-    const state = store.getState();
-    if (!state) {
-      throw new Error('No library is currently open.');
-    }
-    const libraryRef = toLibraryRef(state);
-    await getPracticeStore().discardConflicts(libraryRef, versions);
-    return getPracticeStore().getPendingStatus(libraryRef);
+    return discardPracticeConflicts(await getLibraryStore(), getPracticeStore(), versions);
   });
 
   ipcMain.handle('practice:flushPending', async () => {
-    const store = await getLibraryStore();
-    const state = store.getState();
-    if (!state) {
-      return { flushedCount: 0, pendingCount: 0, conflicts: [] };
-    }
-    const localPractice = getPracticeStore();
-    const libraryRef = toLibraryRef(state);
-    const matching = await localPractice.loadPendingForLibrary(libraryRef);
-    if (matching.length === 0) {
-      return { flushedCount: 0, ...(await localPractice.getPendingStatus(libraryRef)) };
-    }
-
-    try {
-      let records = matching.map((e) => e.record);
-      let merged: PracticeRecord[];
-      try {
-        merged = await store.appendPracticeRecords(records);
-      } catch (err) {
-        if (!(err instanceof PracticeRecordConflictError)) throw err;
-        // Save the rest. The conflicting records stay queued until the user discards them.
-        const isConflicting = (r: PracticeRecord) =>
-          err.conflictingKeys.has(getPracticeRecordKey(r));
-        await localPractice.markConflicts(libraryRef, records.filter(isConflicting));
-        records = records.filter((r) => !isConflicting(r));
-        merged = await store.appendPracticeRecords(records);
-      }
-      await localPractice.removeReplaced(libraryRef, records);
-      const updatedState = store.getState();
-      return {
-        flushedCount: records.length,
-        ...(await localPractice.getPendingStatus(libraryRef)),
-        practiceRecords: merged,
-        lastPractisedBpmBySongId: updatedState?.lastPractisedBpmBySongId ?? {},
-        songIdsWithHistory: updatedState?.songIdsWithHistory ?? [],
-      };
-    } catch (err) {
-      return {
-        flushedCount: 0,
-        ...(await localPractice.getPendingStatus(libraryRef)),
-        errorMessage:
-          err instanceof Error ? err.message : 'Library folder is still unreachable.',
-      };
-    }
+    return flushPendingPractice(await getLibraryStore(), getPracticeStore());
   });
 
   ipcMain.handle('practice:loadRecovery', async (_event, rawLibrary: unknown) => {
