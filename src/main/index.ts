@@ -8,6 +8,8 @@ import {
   protocol,
   screen,
   session,
+  type MessageBoxOptions,
+  type OpenDialogOptions,
 } from 'electron';
 import path from 'node:path';
 import { z } from 'zod';
@@ -150,6 +152,14 @@ async function getLibraryStore(): Promise<LibraryStore> {
   return libraryStore;
 }
 
+function showOpenDialog(options: OpenDialogOptions) {
+  return mainWindow ? dialog.showOpenDialog(mainWindow, options) : dialog.showOpenDialog(options);
+}
+
+function showMessageBox(options: MessageBoxOptions) {
+  return mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options);
+}
+
 function mustAskBeforeDiscarding(): boolean {
   return hasUnsavedChanges && !isSystemShuttingDown && !isCleaningUp && mainWindow !== null;
 }
@@ -157,17 +167,16 @@ function mustAskBeforeDiscarding(): boolean {
 /** Asks whether to discard unsaved edits, sharing one dialog between overlapping requests. */
 function confirmDiscardChanges(): Promise<boolean> {
   if (!mainWindow || !mustAskBeforeDiscarding()) return Promise.resolve(true);
-  discardPrompt ??= dialog
-    .showMessageBox(mainWindow, {
-      type: 'question',
-      title: 'Discard changes?',
-      message: 'Discard changes?',
-      detail: 'You have unsaved changes. Discard them?',
-      buttons: ['Keep Editing', 'Discard'],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-    })
+  discardPrompt ??= showMessageBox({
+    type: 'question',
+    title: 'Discard changes?',
+    message: 'Discard changes?',
+    detail: 'You have unsaved changes. Discard them?',
+    buttons: ['Keep Editing', 'Discard'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  })
     .then(({ response }) => {
       const discard = response === 1;
       if (discard) hasUnsavedChanges = false;
@@ -404,16 +413,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('library:chooseFolder', async () => {
-    const win = mainWindow ?? undefined;
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: 'Open Existing Guitar Library Folder',
-          properties: ['openDirectory'],
-        })
-      : await dialog.showOpenDialog({
-          title: 'Open Existing Guitar Library Folder',
-          properties: ['openDirectory'],
-        });
+    const result = await showOpenDialog({
+      title: 'Open Existing Guitar Library Folder',
+      properties: ['openDirectory'],
+    });
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
@@ -425,16 +428,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('library:chooseCreateFolder', async () => {
-    const win = mainWindow ?? undefined;
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: 'Choose Folder for New Guitar Library',
-          properties: ['openDirectory', 'createDirectory'],
-        })
-      : await dialog.showOpenDialog({
-          title: 'Choose Folder for New Guitar Library',
-          properties: ['openDirectory', 'createDirectory'],
-        });
+    const result = await showOpenDialog({
+      title: 'Choose Folder for New Guitar Library',
+      properties: ['openDirectory', 'createDirectory'],
+    });
     if (result.canceled || result.filePaths.length === 0) {
       return null;
     }
@@ -457,19 +454,15 @@ function registerIpcHandlers(): void {
       approveLibraryPath(resolved);
       return true;
     }
-    const win = mainWindow ?? undefined;
-    const dialogOptions = {
-      type: 'question' as const,
+    const response = await showMessageBox({
+      type: 'question',
       title: 'Open Library Folder',
       message: 'Open this folder as a guitar-toolbox library?',
       detail: resolved,
       buttons: ['Cancel', 'Open Folder'],
       defaultId: 0,
       cancelId: 0,
-    };
-    const response = win
-      ? await dialog.showMessageBox(win, dialogOptions)
-      : await dialog.showMessageBox(dialogOptions);
+    });
     if (response.response === 1) {
       approveLibraryPath(resolved);
       return true;
@@ -485,19 +478,15 @@ function registerIpcHandlers(): void {
       approvedCreatePaths.add(resolved);
       return true;
     }
-    const win = mainWindow ?? undefined;
-    const dialogOptions = {
-      type: 'question' as const,
+    const response = await showMessageBox({
+      type: 'question',
       title: 'Create New Library',
       message: 'Create a new guitar-toolbox library in this folder?',
       detail: resolved,
       buttons: ['Cancel', 'Create Library'],
       defaultId: 0,
       cancelId: 0,
-    };
-    const response = win
-      ? await dialog.showMessageBox(win, dialogOptions)
-      : await dialog.showMessageBox(dialogOptions);
+    });
     if (response.response === 1) {
       approveLibraryPath(resolved);
       approvedCreatePaths.add(resolved);
@@ -580,18 +569,11 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('library:pickAndImportPdf', async () => {
-    const win = mainWindow ?? undefined;
-    const dialogResult = win
-      ? await dialog.showOpenDialog(win, {
-          title: 'Import PDF',
-          properties: ['openFile'],
-          filters: [{ name: 'PDF Files', extensions: ['pdf'] }],
-        })
-      : await dialog.showOpenDialog({
-          title: 'Import PDF',
-          properties: ['openFile'],
-          filters: [{ name: 'PDF Files', extensions: ['pdf'] }],
-        });
+    const dialogResult = await showOpenDialog({
+      title: 'Import PDF',
+      properties: ['openFile'],
+      filters: [{ name: 'PDF Files', extensions: ['pdf'] }],
+    });
 
     if (dialogResult.canceled || dialogResult.filePaths.length === 0) {
       return { status: 'cancelled' as const };
