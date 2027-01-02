@@ -6,10 +6,12 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKUP_MARKER_FILENAME,
+  runDailyBackupWithReport,
+} from '../../src/main/storage/dailyBackup';
+import {
   findContainingGitRepo,
   LibraryStore,
   MAX_PDF_RANGE_BYTES,
-  runDailyBackupWithReport,
 } from '../../src/main/storage/libraryStore';
 import { getPdfPageCount } from '../../src/main/storage/pdfMeta';
 import { canSymlinkFiles, renameWhenReleased, symlinkFolder } from '../helpers/platformFs';
