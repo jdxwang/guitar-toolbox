@@ -20,28 +20,6 @@ function copyPdfjsAssets(): Plugin {
         }
       }
     },
-    configureServer(server) {
-      server.middlewares.use('/pdfjs', (req, res, next) => {
-        const rawUrl = (req.url ?? '').split('?')[0] ?? '';
-        const cleaned = rawUrl.replace(/^\/+/, '');
-        const [firstSeg] = cleaned.split('/');
-        if (!firstSeg || !PDFJS_ASSET_DIRS.includes(firstSeg as (typeof PDFJS_ASSET_DIRS)[number])) {
-          next();
-          return;
-        }
-        const resolved = path.resolve(pdfjsRoot, cleaned);
-        if (!resolved.startsWith(pdfjsRoot + path.sep) || !fs.existsSync(resolved)) {
-          next();
-          return;
-        }
-        if (resolved.endsWith('.wasm')) {
-          res.setHeader('Content-Type', 'application/wasm');
-        } else if (resolved.endsWith('.js') || resolved.endsWith('.mjs')) {
-          res.setHeader('Content-Type', 'application/javascript');
-        }
-        fs.createReadStream(resolved).pipe(res);
-      });
-    },
   };
 }
 
@@ -53,9 +31,5 @@ export default defineConfig({
     outDir: path.resolve(__dirname, 'dist/renderer'),
     emptyOutDir: true,
     sourcemap: true,
-  },
-  server: {
-    port: 5173,
-    strictPort: true,
   },
 });
