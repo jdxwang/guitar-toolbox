@@ -9,7 +9,6 @@ import {
   screen,
   session,
 } from 'electron';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -40,6 +39,12 @@ import {
 import { formatAppVersion, type AppBuildInfo } from '../core/appVersion';
 import { resolveVisibleWindowBounds } from '../core/windowBounds';
 import { buildAppMenuTemplate } from './appMenu';
+import {
+  APP_ENTRY_URL,
+  handleAppProtocolRequest,
+  isAllowedNavigationUrl,
+  isAllowedRequestUrl,
+} from './appProtocol';
 import {
   getPracticeRecordKey,
   LibraryStore,
@@ -84,9 +89,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-const APP_ORIGIN = 'app://bundle';
-const APP_ENTRY_URL = `${APP_ORIGIN}/index.html`;
-
 let mainWindow: BrowserWindow | null = null;
 let configStore: LocalConfigStore | null = null;
 let practiceStore: LocalPracticeStore | null = null;
@@ -120,109 +122,6 @@ async function ensureSavedLibraryApproved(): Promise<void> {
 
 function isTestIpcEnabled(): boolean {
   return !app.isPackaged && process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1';
-}
-
-function getEntryIndexUrl(): string {
-  return APP_ENTRY_URL;
-}
-
-function getMimeTypeForAsset(filePath: string): string {
-  const ext = path.extname(filePath).toLowerCase();
-  switch (ext) {
-    case '.html':
-      return 'text/html; charset=utf-8';
-    case '.js':
-    case '.mjs':
-      return 'text/javascript; charset=utf-8';
-    case '.css':
-      return 'text/css; charset=utf-8';
-    case '.wasm':
-      return 'application/wasm';
-    case '.json':
-    case '.map':
-      return 'application/json; charset=utf-8';
-    case '.svg':
-      return 'image/svg+xml';
-    case '.png':
-      return 'image/png';
-    case '.woff2':
-      return 'font/woff2';
-    case '.woff':
-      return 'font/woff';
-    case '.ttf':
-      return 'font/ttf';
-    case '.otf':
-      return 'font/otf';
-    default:
-      return 'application/octet-stream';
-  }
-}
-
-async function handleAppProtocolRequest(request: Request): Promise<Response> {
-  try {
-    const parsed = new URL(request.url);
-    if (parsed.protocol !== 'app:' || parsed.hostname !== 'bundle') {
-      return new Response('Forbidden', { status: 403 });
-    }
-    const decodedPath = decodeURIComponent(parsed.pathname);
-    if (decodedPath.includes('\0')) {
-      return new Response('Forbidden', { status: 403 });
-    }
-    const trimmed = decodedPath.replace(/^\/+/, '') || 'index.html';
-    const candidate = path.resolve(RENDERER_DIST_DIR, trimmed);
-    const realDistRoot = await fs.realpath(RENDERER_DIST_DIR);
-    let realTarget: string;
-    try {
-      realTarget = await fs.realpath(candidate);
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        return new Response('Not Found', { status: 404 });
-      }
-      return new Response('Forbidden', { status: 403 });
-    }
-    const rel = path.relative(realDistRoot, realTarget);
-    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
-      return new Response('Forbidden', { status: 403 });
-    }
-    const bytes = await fs.readFile(realTarget);
-    return new Response(new Uint8Array(bytes), {
-      status: 200,
-      headers: {
-        'Content-Type': getMimeTypeForAsset(realTarget),
-        'Cache-Control': 'no-store',
-      },
-    });
-  } catch {
-    return new Response('Bad Request', { status: 400 });
-  }
-}
-
-function isAllowedNavigationUrl(targetUrl: string): boolean {
-  const entryUrl = getEntryIndexUrl();
-  return targetUrl === entryUrl || targetUrl.startsWith(`${entryUrl}#`) || targetUrl.startsWith(`${entryUrl}?`);
-}
-
-function isAllowedAppUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'app:' && parsed.hostname === 'bundle';
-  } catch {
-    return false;
-  }
-}
-
-function isAllowedRequestUrl(url: string): boolean {
-  if (url.startsWith('data:') || url.startsWith('blob:')) {
-    return true;
-  }
-  if (url.startsWith('app://')) {
-    return isAllowedAppUrl(url);
-  }
-  if (!app.isPackaged && url.startsWith('devtools://')) {
-    return true;
-  }
-  return false;
 }
 
 function getConfigStore(): LocalConfigStore {
@@ -980,7 +879,7 @@ app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
 
   // Serve renderer assets exclusively from the custom app:// protocol
-  protocol.handle('app', handleAppProtocolRequest);
+  protocol.handle('app', (request) => handleAppProtocolRequest(request, RENDERER_DIST_DIR));
 
   // Disable built-in spellchecker so Chromium never downloads dictionaries
   session.defaultSession.setSpellCheckerEnabled(false);
@@ -1000,7 +899,7 @@ app.whenReady().then(async () => {
 
   // Block any remote network requests from the renderer
   session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: !isAllowedRequestUrl(details.url) });
+    callback({ cancel: !isAllowedRequestUrl(details.url, { isPackaged: app.isPackaged }) });
   });
 
   Menu.setApplicationMenu(
