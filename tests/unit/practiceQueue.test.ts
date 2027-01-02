@@ -12,7 +12,7 @@ import {
   type PracticeLibraryStore,
   type PracticePendingStore,
 } from '../../src/main/practiceQueue';
-import { getPracticeRecordKey, PracticeRecordConflictError } from '../../src/main/storage/libraryStore';
+import { getPracticeRecordKey, PracticeRecordConflictError } from '../../src/main/storage/practiceLog';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
 
 const tempDirs: string[] = [];
