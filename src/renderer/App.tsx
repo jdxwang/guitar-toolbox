@@ -51,6 +51,7 @@ import { BottomMenu } from './components/BottomMenu';
 import { MetronomeBar } from './components/MetronomeBar';
 import { MetronomePopover } from './components/MetronomePopover';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { LibraryBanners } from './components/LibraryBanners';
 import { Modal } from './components/Modal';
 import { PdfReader } from './components/PdfReader';
 import { PracticeHistoryModal } from './components/PracticeHistoryModal';
@@ -151,7 +152,6 @@ export const App: React.FC = () => {
   const [selectedSectionId, setSelectedSectionId] = useState<string>('');
   const readerJumpRef = useRef<((songPage: number) => void) | null>(null);
   const [isFullScreen, setIsFullScreen] = useState(false);
-  const [damagedExpanded, setDamagedExpanded] = useState(false);
   const [backupWarningExpanded, setBackupWarningExpanded] = useState(false);
   const [confirmResetSettings, setConfirmResetSettings] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -1325,10 +1325,6 @@ export const App: React.FC = () => {
     libraryButtonRef.current?.focus();
   };
 
-  const unreadableFolders = (library?.damagedFiles ?? [])
-    .filter((df) => df.isFolder)
-    .map((df) => df.relativePath);
-
   // Shown in one place at a time: sidebar header, reader toolbar, or top left of the main area
   const libraryButtonLabel = sidebarOpen ? 'Hide library' : 'Show library';
   const libraryButton = (
@@ -1508,231 +1504,28 @@ export const App: React.FC = () => {
         )}
 
         <main className="main-pane">
-          {library && library.readOnlyReason && (
-            <div className="banner" role="alert" data-testid="read-only-banner">
-              <div className="banner-header">
-                <span>
-                  <strong>Read-only mode:</strong> {library.readOnlyReason}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => void handleReopenLibrary()}
-                >
-                  Reopen Library
-                </button>
-              </div>
-            </div>
-          )}
-
-          {library && library.settingsError && (
-            <div className="banner" role="alert" data-testid="settings-error-banner">
-              <div className="banner-header">
-                <span>
-                  <strong>Settings could not be loaded:</strong> {library.settingsError}. Saving
-                  presets and custom tunings is disabled to protect your existing{' '}
-                  <code>settings.json</code>.
-                </span>
-                <div className="row-sm">
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() => void handleRetryLoadSettings()}
-                  >
-                    Retry
-                  </button>
-                  {!isReadOnly &&
-                    (confirmResetSettings ? (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => void handleResetSettings()}
-                        >
-                          Backup &amp; Reset Settings
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => setConfirmResetSettings(false)}
-                        >
-                          Cancel
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => setConfirmResetSettings(true)}
-                      >
-                        Reset Settings
-                      </button>
-                    ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {library && library.backupWarning && (
-            <div className="banner" role="alert" data-testid="backup-warning-banner">
-              <div className="banner-header">
-                <span>
-                  <strong>Backup warning:</strong> {library.backupWarning.message}
-                </span>
-                {library.backupWarning.issues.length > 0 && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setBackupWarningExpanded((v) => !v)}
-                  >
-                    {backupWarningExpanded ? 'Hide details' : 'Show details'}
-                  </button>
-                )}
-              </div>
-              {backupWarningExpanded && library.backupWarning.issues.length > 0 && (
-                <ul className="banner-list">
-                  {library.backupWarning.issues.map((issue) => (
-                    <li key={issue.relativePath}>
-                      <code>{issue.relativePath}</code>: {issue.reason}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-
-          {library && pendingPracticeCount > 0 && (
-            <div className="banner" role="alert" data-testid="pending-practice-banner">
-              <div className="banner-header">
-                <span>
-                  <strong>
-                    {pendingPracticeCount}{' '}
-                    {pendingPracticeCount === 1
-                      ? 'practice record is'
-                      : 'practice records are'}{' '}
-                    waiting to save
-                  </strong>{' '}
-                  locally because the library folder could not be reached.
-                  {pendingPracticeError ? ` (${pendingPracticeError})` : ''} Retrying automatically…
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={() => void handleRetryPendingPractice()}
-                >
-                  Retry Now
-                </button>
-              </div>
-            </div>
-          )}
-
-          {library && practiceConflicts.length > 0 && (
-            <div className="banner" role="alert" data-testid="practice-conflict-banner">
-              <div className="banner-header">
-                <span>
-                  <strong>
-                    {practiceConflicts.length}{' '}
-                    {practiceConflicts.length === 1
-                      ? 'practice change was'
-                      : 'practice changes were'}{' '}
-                    not saved
-                  </strong>{' '}
-                  because History already has a different version. To keep the details below, enter
-                  them in History. Otherwise, discard them.
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setDiscardConflictsPrompt(practiceConflicts)}
-                >
-                  Discard…
-                </button>
-              </div>
-              {renderConflictList(practiceConflicts)}
-            </div>
-          )}
-
-          {library && library.damagedFiles.length > 0 && (
-            <div className="banner" role="alert" data-testid="damaged-files-banner">
-              <div className="banner-header">
-                <span>
-                  {unreadableFolders.length > 0 ? (
-                    <>
-                      <strong>
-                        Could not read {unreadableFolders.length === 1 ? 'a folder' : 'some folders'}{' '}
-                        in this library: {unreadableFolders.join(', ')}.
-                      </strong>{' '}
-                      Songs, PDFs or practice history may be missing here. Check the drive and
-                      folder permissions, then restart the app.
-                    </>
-                  ) : (
-                    <>
-                      <strong>
-                        {library.damagedFiles.length}{' '}
-                        {library.damagedFiles.length === 1
-                          ? 'damaged file was'
-                          : 'damaged files were'}{' '}
-                        skipped
-                      </strong>{' '}
-                      and left untouched on disk. All other library files loaded normally.
-                    </>
-                  )}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setDamagedExpanded((v) => !v)}
-                >
-                  {damagedExpanded ? 'Hide details' : 'Show details'}
-                </button>
-              </div>
-              {damagedExpanded && (
-                <ul className="banner-list">
-                  {library.damagedFiles.map((df) => (
-                    <li key={df.relativePath}>
-                      <code>{df.relativePath}</code>: {df.reason}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
-
-          {importing && (
-            <div className="banner banner-info" role="status" data-testid="import-status">
-              Importing PDF…
-            </div>
-          )}
-
-          {importNotice && !editorState && (
-            <div className="banner banner-info" role="status" data-testid="import-notice">
-              <div className="banner-header">
-                <span>{importNotice}</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setImportNotice(null)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
-
-          {actionError && (
-            <div className="banner" role="alert" data-testid="action-error-banner">
-              <div className="banner-header">
-                <span>{actionError}</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setActionError(null)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
+          <LibraryBanners
+            library={library}
+            isReadOnly={isReadOnly}
+            confirmResetSettings={confirmResetSettings}
+            onConfirmResetSettingsChange={setConfirmResetSettings}
+            backupWarningExpanded={backupWarningExpanded}
+            onToggleBackupWarningExpanded={() => setBackupWarningExpanded((v) => !v)}
+            pendingPracticeCount={pendingPracticeCount}
+            pendingPracticeError={pendingPracticeError}
+            practiceConflicts={practiceConflicts}
+            importing={importing}
+            importNotice={editorState ? null : importNotice}
+            actionError={actionError}
+            onReopenLibrary={() => void handleReopenLibrary()}
+            onRetryLoadSettings={() => void handleRetryLoadSettings()}
+            onResetSettings={() => void handleResetSettings()}
+            onRetryPendingPractice={() => void handleRetryPendingPractice()}
+            onRequestDiscardConflicts={setDiscardConflictsPrompt}
+            renderConflictList={renderConflictList}
+            onDismissImportNotice={() => setImportNotice(null)}
+            onDismissActionError={() => setActionError(null)}
+          />
 
           {library && !sidebarOpen && !selectedSong && (
             <div className="main-top-left">{libraryButton}</div>
