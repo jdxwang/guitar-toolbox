@@ -5,7 +5,6 @@
   "private": true,
   "main": "dist/main/index.js",
   "scripts": {
-    "dev": "vite",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests",
     "build:main": "node scripts/build-main.mjs",

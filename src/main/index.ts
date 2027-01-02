@@ -122,24 +122,6 @@ function isTestIpcEnabled(): boolean {
   return !app.isPackaged && process.env.GUITAR_TOOLBOX_ALLOW_TEST_IPC === '1';
 }
 
-function getAllowedDevOrigin(): string | null {
-  if (app.isPackaged) return null;
-  const raw = process.env.VITE_DEV_SERVER_URL;
-  if (!raw) return null;
-  try {
-    const parsed = new URL(raw);
-    if (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
-    ) {
-      return parsed.origin;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 function getEntryIndexUrl(): string {
   return APP_ENTRY_URL;
 }
@@ -217,17 +199,6 @@ async function handleAppProtocolRequest(request: Request): Promise<Response> {
 }
 
 function isAllowedNavigationUrl(targetUrl: string): boolean {
-  const devOrigin = getAllowedDevOrigin();
-  if (devOrigin) {
-    try {
-      const parsed = new URL(targetUrl);
-      if (parsed.origin === devOrigin) {
-        return true;
-      }
-    } catch {
-      return false;
-    }
-  }
   const entryUrl = getEntryIndexUrl();
   return targetUrl === entryUrl || targetUrl.startsWith(`${entryUrl}#`) || targetUrl.startsWith(`${entryUrl}?`);
 }
@@ -248,27 +219,8 @@ function isAllowedRequestUrl(url: string): boolean {
   if (url.startsWith('app://')) {
     return isAllowedAppUrl(url);
   }
-  if (!app.isPackaged) {
-    if (url.startsWith('devtools://')) {
-      return true;
-    }
-    const devOrigin = getAllowedDevOrigin();
-    if (devOrigin) {
-      try {
-        const parsed = new URL(url);
-        if (parsed.origin === devOrigin) {
-          return true;
-        }
-        if (
-          (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') &&
-          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
-        ) {
-          return true;
-        }
-      } catch {
-        return false;
-      }
-    }
+  if (!app.isPackaged && url.startsWith('devtools://')) {
+    return true;
   }
   return false;
 }
@@ -461,13 +413,7 @@ async function createWindow(): Promise<void> {
     event.preventDefault();
   });
 
-  const devOrigin = getAllowedDevOrigin();
-  const devServerUrl = devOrigin ? process.env.VITE_DEV_SERVER_URL : undefined;
-  if (devServerUrl) {
-    await mainWindow.loadURL(devServerUrl);
-  } else {
-    await mainWindow.loadURL(APP_ENTRY_URL);
-  }
+  await mainWindow.loadURL(APP_ENTRY_URL);
 }
 
 /** Creates the window, sharing one attempt between overlapping requests. */
@@ -1040,13 +986,11 @@ app.whenReady().then(async () => {
   session.defaultSession.setSpellCheckerEnabled(false);
 
   // Route any non-app:// network traffic (including WebRTC TURN over TCP) to a dead proxy
-  if (!getAllowedDevOrigin()) {
-    await session.defaultSession.setProxy({
-      mode: 'fixed_servers',
-      proxyRules: 'http://127.0.0.1:9',
-      proxyBypassRules: '<-loopback>',
-    });
-  }
+  await session.defaultSession.setProxy({
+    mode: 'fixed_servers',
+    proxyRules: 'http://127.0.0.1:9',
+    proxyBypassRules: '<-loopback>',
+  });
 
   // Deny all unneeded browser permission requests (camera, mic, geolocation, notifications, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
