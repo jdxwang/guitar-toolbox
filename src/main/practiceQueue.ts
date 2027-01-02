@@ -8,7 +8,7 @@ import type {
   UpdatePracticeRecordInput,
 } from '../core/ipc';
 import type { LibraryRef, PracticeRecord } from '../core/schemas';
-import { getPracticeRecordKey, PracticeRecordConflictError } from './storage/libraryStore';
+import { getPracticeRecordKey, PracticeRecordConflictError } from './storage/practiceLog';
 
 export type PracticeLibraryState = Pick<
   LibraryState,

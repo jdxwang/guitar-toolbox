@@ -9,7 +9,8 @@ import {
   type RecoverySnapshot,
 } from '../../src/core/practiceTracker';
 import type { LibraryRef, PracticeRecord } from '../../src/core/schemas';
-import { LibraryStore, PracticeRecordConflictError } from '../../src/main/storage/libraryStore';
+import { LibraryStore } from '../../src/main/storage/libraryStore';
+import { PracticeRecordConflictError } from '../../src/main/storage/practiceLog';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
 import {
   makeFileUnreadable,
