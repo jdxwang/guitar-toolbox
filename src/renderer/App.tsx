@@ -58,6 +58,7 @@ import { PracticeHistoryModal } from './components/PracticeHistoryModal';
 import { PracticeSaveModal } from './components/PracticeSaveModal';
 import { SidebarResizer } from './components/SidebarResizer';
 import { SongEditorModal } from './components/SongEditorModal';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { useMetronome } from './hooks/useMetronome';
 import { isMetronomePanelControlKey, isTextEntryTarget } from './lib/keyboard';
 
@@ -1554,104 +1555,19 @@ export const App: React.FC = () => {
                   <h2>Loading guitar-toolbox…</h2>
                 </div>
               ) : !library ? (
-                <div className="center-card" data-testid="welcome-card">
-                  <h1>guitar-toolbox</h1>
-                  {missingLibrary ? (
-                    <div data-testid="library-not-found" className="mt-3">
-                      <div className="banner banner-inline mb-3" role="alert">
-                        <div>
-                          <strong>Library not found</strong>
-                        </div>
-                        <div className="mt-1">{missingLibrary.reason}</div>
-                        <div className="muted text-xs mt-2">
-                          <code>{missingLibrary.libraryPath}</code>
-                        </div>
-                      </div>
-                      <div className="row-sm mb-4">
-                        <button
-                          type="button"
-                          className="btn btn-primary"
-                          onClick={() =>
-                            void openLibraryPath(missingLibrary.libraryPath, {
-                              createIfMissing: false,
-                            })
-                          }
-                        >
-                          Retry
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => void handleChooseFolder()}
-                        >
-                          Choose Another Folder…
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="muted">
-                      Choose an existing shared library folder or create a new one. Your library
-                      location is remembered separately on each computer.
-                    </p>
-                  )}
-
-                  {openError && (
-                    <div className="banner banner-inline mb-3" role="alert">
-                      {openError}
-                    </div>
-                  )}
-
-                  <div className="stack-md mt-4">
-                    {!missingLibrary && (
-                      <div className="row-sm">
-                        <button
-                          type="button"
-                          className="btn btn-primary flex-1"
-                          onClick={() => void handleChooseFolder()}
-                        >
-                          Open Library Folder…
-                        </button>
-                        <button
-                          type="button"
-                          className="btn flex-1"
-                          onClick={() => void handleChooseCreateFolder()}
-                        >
-                          Create New Library…
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="form-field">
-                      <label htmlFor="manual-library-path">Or enter a library folder path</label>
-                      <div className="row-sm">
-                        <input
-                          id="manual-library-path"
-                          className="input"
-                          type="text"
-                          value={manualPath}
-                          onChange={(e) => setManualPath(e.target.value)}
-                          placeholder="/Volumes/Share/GuitarLibrary or Z:\GuitarLibrary"
-                        />
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!manualPath.trim()}
-                          onClick={() => void openManualLibraryPath(manualPath)}
-                        >
-                          Open
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!manualPath.trim()}
-                          onClick={() => void createManualLibraryPath(manualPath)}
-                        >
-                          Create Library
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                <WelcomeScreen
+                  missingLibrary={missingLibrary}
+                  openError={openError}
+                  manualPath={manualPath}
+                  onManualPathChange={setManualPath}
+                  onRetryMissingLibrary={(libraryPath) =>
+                    void openLibraryPath(libraryPath, { createIfMissing: false })
+                  }
+                  onChooseFolder={() => void handleChooseFolder()}
+                  onChooseCreateFolder={() => void handleChooseCreateFolder()}
+                  onOpenManualPath={(targetPath) => void openManualLibraryPath(targetPath)}
+                  onCreateManualPath={(targetPath) => void createManualLibraryPath(targetPath)}
+                />
               ) : (
                 <div className="center-card" data-testid="empty-selection">
                   <h2>{library.songs.length === 0 ? 'Your library is ready' : 'Select a song'}</h2>
