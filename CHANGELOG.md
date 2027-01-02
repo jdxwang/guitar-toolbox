@@ -4,6 +4,10 @@ Notable changes to guitar-toolbox. The format is based on [Keep a Changelog](htt
 
 ## [Unreleased]
 
+### Fixed
+
+- Retrying a `settings.json` load when the file has an invalid format no longer repeats the "Could not load settings.json:" prefix in the error message or banner.
+
 ## [0.5.2] - 2027-01-01
 
 ### Changed
