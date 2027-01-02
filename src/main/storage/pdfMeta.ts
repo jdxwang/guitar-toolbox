@@ -57,43 +57,36 @@ function computeReadTimeoutMs(fileSizeBytes: number, parseTimeoutMs: number): nu
   return Math.max(DEFAULT_PDF_READ_MIN_TIMEOUT_MS, parseTimeoutMs, scaledMs);
 }
 
-function countPagesInElectronUtilityProcess(
-  filePath: string,
+interface PdfWorkerHandle {
+  onMessage(listener: (msg: unknown) => void): void;
+  onExit(listener: () => void): void;
+  kill(): void;
+  setup?(onError: (err: Error) => void): (() => void) | void;
+}
+
+function runPdfPageCountWorker(
+  worker: PdfWorkerHandle,
   fileSizeBytes: number,
-  maxBytes: number,
-  parseTimeoutMs: number,
-  maxRssMb: number
+  parseTimeoutMs: number
 ): Promise<number> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { app, utilityProcess } = require('electron') as typeof import('electron');
-  const workerPath = path.join(__dirname, 'pdfPageCountWorker.js');
-  const maxRssKb = maxRssMb * 1024;
   const readTimeoutMs = computeReadTimeoutMs(fileSizeBytes, parseTimeoutMs);
 
   return new Promise<number>((resolve, reject) => {
     let settled = false;
-    const child = utilityProcess.fork(workerPath, [filePath, String(maxBytes), String(maxRssMb)], {
-      execArgv: [`--max-old-space-size=${maxRssMb}`],
-      serviceName: PDF_HELPER_SERVICE_NAME,
-    });
-
     let timer: ReturnType<typeof setTimeout> | null = null;
-    let memInterval: ReturnType<typeof setInterval> | null = null;
+    let extraCleanup: (() => void) | void;
 
     const cleanup = () => {
       if (timer) {
         clearTimeout(timer);
         timer = null;
       }
-      if (memInterval) {
-        clearInterval(memInterval);
-        memInterval = null;
+      if (extraCleanup) {
+        const fn = extraCleanup;
+        extraCleanup = undefined;
+        fn();
       }
-      try {
-        child.kill();
-      } catch {
-        // Process may already have exited
-      }
+      worker.kill();
     };
 
     const finish = (fn: () => void) => {
@@ -116,29 +109,9 @@ function countPagesInElectronUtilityProcess(
       'Timed out while reading PDF file from disk. Check your connection to the library or source drive.'
     );
 
-    // Monitor total process memory (including native/ArrayBuffer decompression buffers)
-    memInterval = setInterval(() => {
-      if (settled) return;
-      const pid = child.pid;
-      if (typeof pid !== 'number') return;
-      try {
-        const metrics = app.getAppMetrics();
-        const helperMetric = metrics.find((m) => m.pid === pid);
-        if (helperMetric && helperMetric.memory.workingSetSize > maxRssKb) {
-          finish(() =>
-            reject(
-              new Error(
-                `Could not read PDF file: exceeded the ${maxRssMb} MB memory limit while parsing.`
-              )
-            )
-          );
-        }
-      } catch {
-        // Ignore transient metric read failures
-      }
-    }, MEMORY_POLL_INTERVAL_MS);
+    extraCleanup = worker.setup?.((err) => finish(() => reject(err)));
 
-    child.on('message', (msg: unknown) => {
+    worker.onMessage((msg: unknown) => {
       if (!isWorkerOutboundMessage(msg)) {
         finish(() => reject(new Error('Could not read PDF file: unexpected parser response.')));
         return;
@@ -157,7 +130,7 @@ function countPagesInElectronUtilityProcess(
       }
     });
 
-    child.on('exit', () => {
+    worker.onExit(() => {
       finish(() =>
         reject(
           new Error(
@@ -167,6 +140,60 @@ function countPagesInElectronUtilityProcess(
       );
     });
   });
+}
+
+function countPagesInElectronUtilityProcess(
+  filePath: string,
+  fileSizeBytes: number,
+  maxBytes: number,
+  parseTimeoutMs: number,
+  maxRssMb: number
+): Promise<number> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { app, utilityProcess } = require('electron') as typeof import('electron');
+  const workerPath = path.join(__dirname, 'pdfPageCountWorker.js');
+  const maxRssKb = maxRssMb * 1024;
+  const child = utilityProcess.fork(workerPath, [filePath, String(maxBytes), String(maxRssMb)], {
+    execArgv: [`--max-old-space-size=${maxRssMb}`],
+    serviceName: PDF_HELPER_SERVICE_NAME,
+  });
+
+  return runPdfPageCountWorker(
+    {
+      onMessage: (listener) => child.on('message', listener),
+      onExit: (listener) => child.on('exit', listener),
+      kill: () => {
+        try {
+          child.kill();
+        } catch {
+          // Process may already have exited
+        }
+      },
+      // Monitor total process memory (including native/ArrayBuffer decompression buffers)
+      setup: (onError) => {
+        const memInterval = setInterval(() => {
+          const pid = child.pid;
+          if (typeof pid !== 'number') return;
+          try {
+            const metrics = app.getAppMetrics();
+            const helperMetric = metrics.find((m) => m.pid === pid);
+            if (helperMetric && helperMetric.memory.workingSetSize > maxRssKb) {
+              onError(
+                new Error(
+                  `Could not read PDF file: exceeded the ${maxRssMb} MB memory limit while parsing.`
+                )
+              );
+            }
+          } catch {
+            // Ignore transient metric read failures
+          }
+        }, MEMORY_POLL_INTERVAL_MS);
+        return () => clearInterval(memInterval);
+      },
+    },
+    fileSizeBytes,
+    parseTimeoutMs
+  );
 }
 
 function resolveNodeWorkerPath(): string {
@@ -185,86 +212,34 @@ function countPagesInNodeChildProcess(
   maxRssMb: number
 ): Promise<number> {
   const workerPath = resolveNodeWorkerPath();
-  const readTimeoutMs = computeReadTimeoutMs(fileSizeBytes, parseTimeoutMs);
-
-  return new Promise<number>((resolve, reject) => {
-    let settled = false;
-    const child = fork(workerPath, [filePath, String(maxBytes), String(maxRssMb)], {
-      execArgv: [`--max-old-space-size=${maxRssMb}`],
-      stdio: 'ignore',
-    });
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (!child.killed && child.exitCode === null) {
-        child.kill('SIGKILL');
-      }
-    };
-
-    const finish = (fn: () => void) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      fn();
-    };
-
-    const armTimer = (ms: number, message: string) => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        finish(() => reject(new Error(message)));
-      }, ms);
-    };
-
-    armTimer(
-      readTimeoutMs,
-      'Timed out while reading PDF file from disk. Check your connection to the library or source drive.'
-    );
-
-    child.on('message', (msg: unknown) => {
-      if (!isWorkerOutboundMessage(msg)) {
-        finish(() => reject(new Error('Could not read PDF file: unexpected parser response.')));
-        return;
-      }
-      if (msg.type === 'read_complete') {
-        armTimer(
-          parseTimeoutMs,
-          'Timed out while reading PDF file. The file may be damaged or too complex.'
-        );
-        return;
-      }
-      if (msg.ok) {
-        finish(() => resolve(msg.pageCount));
-      } else {
-        finish(() => reject(new Error(msg.error)));
-      }
-    });
-
-    child.on('error', (err) => {
-      finish(() =>
-        reject(
-          new Error(
-            `Could not read PDF file: ${err instanceof Error ? err.message : String(err)}`,
-            { cause: err }
-          )
-        )
-      );
-    });
-
-    child.on('exit', () => {
-      finish(() =>
-        reject(
-          new Error(
-            'Could not read PDF file: parser exited unexpectedly (file may be damaged or require too much memory).'
-          )
-        )
-      );
-    });
+  const child = fork(workerPath, [filePath, String(maxBytes), String(maxRssMb)], {
+    execArgv: [`--max-old-space-size=${maxRssMb}`],
+    stdio: 'ignore',
   });
+
+  return runPdfPageCountWorker(
+    {
+      onMessage: (listener) => child.on('message', listener),
+      onExit: (listener) => child.on('exit', listener),
+      kill: () => {
+        if (!child.killed && child.exitCode === null) {
+          child.kill('SIGKILL');
+        }
+      },
+      setup: (onError) => {
+        child.on('error', (err) => {
+          onError(
+            new Error(
+              `Could not read PDF file: ${err instanceof Error ? err.message : String(err)}`,
+              { cause: err }
+            )
+          );
+        });
+      },
+    },
+    fileSizeBytes,
+    parseTimeoutMs
+  );
 }
 
 export async function getPdfPageCount(
