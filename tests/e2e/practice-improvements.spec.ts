@@ -196,12 +196,15 @@ test('Phase 4: local persistence across restart, preset update, record date move
       .getByRole('button', { name: 'Cancel' })
       .click();
     await page.getByRole('button', { name: 'Cancel' }).click();
-    // Stop and discard the short active session before restarting
+    // Stop and discard the active session before restarting. Sessions under half a second skip
+    // the save dialog, so wait for a full second to make sure it opens.
+    await expect(page.getByTestId('timer-display')).not.toHaveText('00:00');
     await page.getByTestId('timer-stop').click();
     const saveModal = page.getByTestId('practice-save-modal');
-    if (await saveModal.isVisible().catch(() => false)) {
-      await saveModal.getByRole('button', { name: 'Discard' }).click();
-    }
+    await expect(saveModal).toBeVisible();
+    await saveModal.getByRole('button', { name: 'Discard Session' }).click();
+    await saveModal.getByRole('button', { name: 'Confirm Discard All' }).click();
+    await expect(saveModal).not.toBeVisible();
 
     // Reopen History -> Song Progress -> verify "Removed sections" row and chart scope (#26)
     await page.getByTestId('history-open').click();
