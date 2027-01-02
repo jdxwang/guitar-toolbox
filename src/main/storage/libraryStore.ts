@@ -385,44 +385,20 @@ export class LibraryStore {
       updatedAt: now.toISOString(),
     };
     let settingsError: string | null = null;
-    try {
-      const rawText = await readLibraryFileText(resolvedPath, ['settings.json']);
-      const rawJson: unknown = JSON.parse(rawText);
-      const newer = detectNewerSchemaVersion(rawJson);
-      if (newer !== null) {
-        newerVersionFound = Math.max(newerVersionFound ?? 0, newer);
-      } else {
-        const parsed = SettingsSchema.safeParse(rawJson);
-        if (parsed.success) {
-          settings = parsed.data;
-        } else {
-          settingsError = 'Invalid settings format';
-          damagedFiles.push({
-            relativePath: 'settings.json',
-            reason: settingsError,
-          });
-        }
-      }
-    } catch (err) {
-      if (isLibraryPathError(err)) {
-        settingsError = 'Symlink is not allowed inside the library';
-        damagedFiles.push({
-          relativePath: 'settings.json',
-          reason: settingsError,
-        });
-      } else {
-        const code = (err as NodeJS.ErrnoException | null)?.code;
-        if (code === 'ENOENT') {
-          const settingsPath = await resolveLibraryPath(resolvedPath, ['settings.json']);
-          await writeJsonAtomic(settingsPath, settings);
-        } else {
-          settingsError = err instanceof Error ? err.message : 'Unreadable JSON';
-          damagedFiles.push({
-            relativePath: 'settings.json',
-            reason: settingsError,
-          });
-        }
-      }
+    const settingsResult = await readLibrarySettings(resolvedPath);
+    if (settingsResult.status === 'ok') {
+      settings = settingsResult.settings;
+    } else if (settingsResult.status === 'newer') {
+      newerVersionFound = Math.max(newerVersionFound ?? 0, settingsResult.version);
+    } else if (settingsResult.status === 'missing') {
+      const settingsPath = await resolveLibraryPath(resolvedPath, ['settings.json']);
+      await writeJsonAtomic(settingsPath, settings);
+    } else {
+      settingsError = settingsResult.reason;
+      damagedFiles.push({
+        relativePath: 'settings.json',
+        reason: settingsError,
+      });
     }
 
     // Load documents/*.json
@@ -739,49 +715,27 @@ export class LibraryStore {
       metronomePresets: [],
       updatedAt: now.toISOString(),
     };
-    let newerVersion: number | null = null;
-
-    try {
-      const rawText = await readLibraryFileText(libraryPath, ['settings.json']);
-      const rawJson: unknown = JSON.parse(rawText);
-      const newer = detectNewerSchemaVersion(rawJson);
-      if (newer !== null) {
-        newerVersion = newer;
-      } else {
-        const parsed = SettingsSchema.safeParse(rawJson);
-        if (!parsed.success) {
-          throw new Error('Invalid settings format');
-        }
-        settings = parsed.data;
-      }
-    } catch (err) {
-      if (isLibraryPathError(err)) {
-        const reason = 'Symlink is not allowed inside the library';
-        if (this.openGeneration === generation && this.state) {
-          this.state = { ...this.state, settingsError: reason };
-        }
-        throw new Error(`Could not load settings.json: ${reason}`, { cause: err });
-      }
-      const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (code === 'ENOENT') {
-        if (this.openGeneration === generation && this.state && !this.state.readOnlyReason) {
-          await this.requireWritableStateVerified();
-          const settingsPath = await resolveLibraryPath(libraryPath, ['settings.json']);
-          await writeJsonAtomic(settingsPath, settings);
-        }
-      } else {
-        const reason = err instanceof Error ? err.message : 'Unreadable JSON';
-        if (this.openGeneration === generation && this.state) {
-          this.state = { ...this.state, settingsError: reason };
-        }
-        throw new Error(`Could not load settings.json: ${reason}`, { cause: err });
-      }
-    }
-
-    if (newerVersion !== null) {
-      const readOnlyReason = `This library contains files from a newer schema version (v${newerVersion}). Update guitar-toolbox before making changes.`;
+    const settingsResult = await readLibrarySettings(libraryPath);
+    if (settingsResult.status === 'ok') {
+      settings = settingsResult.settings;
+    } else if (settingsResult.status === 'newer') {
+      const readOnlyReason = `This library contains files from a newer schema version (v${settingsResult.version}). Update guitar-toolbox before making changes.`;
       this.transitionToReadOnly(readOnlyReason, 'newer_schema', generation);
       throw new Error(readOnlyReason);
+    } else if (settingsResult.status === 'missing') {
+      if (this.openGeneration === generation && this.state && !this.state.readOnlyReason) {
+        await this.requireWritableStateVerified();
+        const settingsPath = await resolveLibraryPath(libraryPath, ['settings.json']);
+        await writeJsonAtomic(settingsPath, settings);
+      }
+    } else {
+      if (this.openGeneration === generation && this.state) {
+        this.state = { ...this.state, settingsError: settingsResult.reason };
+      }
+      throw new Error(
+        `Could not load settings.json: ${settingsResult.reason}`,
+        settingsResult.cause !== undefined ? { cause: settingsResult.cause } : undefined
+      );
     }
 
     if (this.openGeneration !== generation || !this.state) {
@@ -1409,6 +1363,44 @@ export async function findContainingGitRepo(targetPath: string): Promise<string 
       return null;
     }
     current = parent;
+  }
+}
+
+type SettingsLoadResult =
+  | { status: 'ok'; settings: LibrarySettings }
+  | { status: 'missing' }
+  | { status: 'newer'; version: number }
+  | { status: 'invalid'; reason: string; cause?: unknown };
+
+async function readLibrarySettings(libraryPath: string): Promise<SettingsLoadResult> {
+  try {
+    const rawText = await readLibraryFileText(libraryPath, ['settings.json']);
+    const rawJson: unknown = JSON.parse(rawText);
+    const newer = detectNewerSchemaVersion(rawJson);
+    if (newer !== null) {
+      return { status: 'newer', version: newer };
+    }
+    const parsed = SettingsSchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return { status: 'invalid', reason: 'Invalid settings format' };
+    }
+    return { status: 'ok', settings: parsed.data };
+  } catch (err) {
+    if (isLibraryPathError(err)) {
+      return {
+        status: 'invalid',
+        reason: 'Symlink is not allowed inside the library',
+        cause: err,
+      };
+    }
+    if (isMissingError(err)) {
+      return { status: 'missing' };
+    }
+    return {
+      status: 'invalid',
+      reason: err instanceof Error ? err.message : 'Unreadable JSON',
+      cause: err,
+    };
   }
 }
 
