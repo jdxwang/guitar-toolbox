@@ -15,9 +15,9 @@ import {
 } from '../../src/core/practiceTracker';
 import {
   BACKUP_MARKER_FILENAME,
-  LibraryStore,
   runDailyBackupWithReport,
-} from '../../src/main/storage/libraryStore';
+} from '../../src/main/storage/dailyBackup';
+import { LibraryStore } from '../../src/main/storage/libraryStore';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
 
 describe('PracticeTimerEngine core logic', () => {

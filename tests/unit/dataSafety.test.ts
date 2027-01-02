@@ -5,9 +5,9 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   BACKUP_MARKER_FILENAME,
-  LibraryStore,
   runDailyBackupWithReport,
-} from '../../src/main/storage/libraryStore';
+} from '../../src/main/storage/dailyBackup';
+import { LibraryStore } from '../../src/main/storage/libraryStore';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
 import { makeFileUnreadable, restoreFileAccess } from '../helpers/platformFs';
 
