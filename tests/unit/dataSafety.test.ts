@@ -9,7 +9,12 @@ import {
 } from '../../src/main/storage/dailyBackup';
 import { LibraryStore } from '../../src/main/storage/libraryStore';
 import { LocalPracticeStore } from '../../src/main/storage/localPracticeStore';
-import { makeFileUnreadable, restoreFileAccess } from '../helpers/platformFs';
+import {
+  canSymlinkFiles,
+  makeFileUnreadable,
+  restoreFileAccess,
+  symlinkFolder,
+} from '../helpers/platformFs';
 
 async function createSamplePdf(filePath: string, pageCount: number, marker = 'test'): Promise<void> {
   const doc = await PDFDocument.create();
@@ -737,6 +742,164 @@ describe('Library and practice data durability', () => {
     // A rejected change must not block later ones
     expect((await store.setSongArchived(song.id, false)).archived).toBe(false);
 
+    await store.close();
+  });
+
+  it('handles missing, invalid-format, newer-version, and symlinked settings.json on open', async () => {
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    await store.close();
+
+    const settingsPath = path.join(libraryDir, 'settings.json');
+
+    // 1. Missing settings.json is recreated with defaults
+    await fs.rm(settingsPath);
+    const missingOpen = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(missingOpen.status).toBe('opened');
+    if (missingOpen.status !== 'opened') throw new Error('expected opened');
+    expect(missingOpen.state.settingsError).toBeNull();
+    expect(missingOpen.state.damagedFiles.map((d) => d.relativePath)).not.toContain('settings.json');
+    await fs.access(settingsPath);
+    await store.close();
+
+    // 2. Wrong format (valid JSON, fails SettingsSchema) falls back to defaults with a warning
+    await fs.writeFile(
+      settingsPath,
+      JSON.stringify({ schemaVersion: 1, customTunings: 'not-an-array' }),
+      'utf8'
+    );
+    const invalidOpen = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(invalidOpen.status).toBe('opened');
+    if (invalidOpen.status !== 'opened') throw new Error('expected opened');
+    expect(invalidOpen.state.settingsError).toBe('Invalid settings format');
+    expect(invalidOpen.state.damagedFiles).toContainEqual({
+      relativePath: 'settings.json',
+      reason: 'Invalid settings format',
+    });
+    await store.close();
+
+    // 3. Newer schema version opens in read-only mode
+    await fs.writeFile(
+      settingsPath,
+      JSON.stringify({
+        schemaVersion: 99,
+        customTunings: [],
+        metronomePresets: [],
+        updatedAt: '2026-12-23T12:00:00.000Z',
+      }),
+      'utf8'
+    );
+    const newerOpen = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(newerOpen.status).toBe('opened');
+    if (newerOpen.status !== 'opened') throw new Error('expected opened');
+    expect(newerOpen.state.settingsError).toBeNull();
+    expect(newerOpen.state.readOnlyReason).toMatch(/newer schema version \(v99\)/i);
+    await store.close();
+
+    // 4. Symbolic link is rejected with a warning and falls back to defaults
+    const outsideDir = path.join(tmpRoot, 'outside');
+    const outsideFile = path.join(outsideDir, 'external-settings.json');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(outsideFile, '{}', 'utf8');
+    await fs.rm(settingsPath);
+    if (canSymlinkFiles) {
+      await fs.symlink(outsideFile, settingsPath);
+    } else {
+      await symlinkFolder(outsideDir, settingsPath);
+    }
+    const symlinkOpen = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(symlinkOpen.status).toBe('opened');
+    if (symlinkOpen.status !== 'opened') throw new Error('expected opened');
+    expect(symlinkOpen.state.settingsError).toBe('Symlink is not allowed inside the library');
+    expect(symlinkOpen.state.damagedFiles).toContainEqual({
+      relativePath: 'settings.json',
+      reason: 'Symlink is not allowed inside the library',
+    });
+    await store.close();
+  });
+
+  it('handles missing, damaged, invalid-format, symlinked, and read-only cases in retryLoadSettings', async () => {
+    const store = new LibraryStore('device-a');
+    await store.open(libraryDir, { disableAutoRefresh: true });
+    await store.saveCustomTuning({
+      name: 'Drop C',
+      notes: ['C', 'G', 'C', 'F', 'A', 'D'],
+      writtenShift: 0,
+    });
+    await store.close();
+
+    const settingsPath = path.join(libraryDir, 'settings.json');
+    const validContent = await fs.readFile(settingsPath, 'utf8');
+
+    // Open with corrupt settings.json so settingsError is set
+    await fs.writeFile(settingsPath, '{ broken json', 'utf8');
+    const opened = await store.open(libraryDir, { disableAutoRefresh: true });
+    expect(opened.status).toBe('opened');
+    if (opened.status !== 'opened') throw new Error('expected opened');
+    expect(opened.state.settingsError).toBeTruthy();
+
+    // 1. Damaged JSON on retry rejects and preserves settingsError
+    await expect(store.retryLoadSettings()).rejects.toThrow(/Could not load settings\.json:/);
+    expect(store.getState()?.settingsError).toBeTruthy();
+
+    // 2. Wrong format on retry rejects with Invalid settings format
+    await fs.writeFile(
+      settingsPath,
+      JSON.stringify({ schemaVersion: 1, metronomePresets: 'bad' }),
+      'utf8'
+    );
+    await expect(store.retryLoadSettings()).rejects.toThrow(
+      /^Could not load settings\.json: Invalid settings format$/
+    );
+    expect(store.getState()?.settingsError).toBe('Invalid settings format');
+
+    // 3. Symbolic link on retry rejects and sets symlink settingsError
+    const outsideDir = path.join(tmpRoot, 'outside-retry');
+    const outsideFile = path.join(outsideDir, 'external-settings.json');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.writeFile(outsideFile, validContent, 'utf8');
+    await fs.rm(settingsPath);
+    if (canSymlinkFiles) {
+      await fs.symlink(outsideFile, settingsPath);
+    } else {
+      await symlinkFolder(outsideDir, settingsPath);
+    }
+    await expect(store.retryLoadSettings()).rejects.toThrow(
+      'Could not load settings.json: Symlink is not allowed inside the library'
+    );
+    expect(store.getState()?.settingsError).toBe('Symlink is not allowed inside the library');
+
+    // 4. Missing settings.json on retry while writable recreates defaults and clears error
+    await fs.rm(settingsPath, { recursive: true, force: true });
+    const recreated = await store.retryLoadSettings();
+    expect(recreated.settingsError).toBeNull();
+    expect(recreated.settings.customTunings).toEqual([]);
+    expect(recreated.damagedFiles.map((d) => d.relativePath)).not.toContain('settings.json');
+    await fs.access(settingsPath);
+
+    // 5. Retry while read-only (after lock takeover):
+    //    - loads valid settings without requiring a write lock
+    //    - returns defaults when settings.json is missing without writing to disk
+    const deviceB = new LibraryStore('device-b');
+    const takeover = await deviceB.open(libraryDir, { force: true, disableAutoRefresh: true });
+    expect(takeover.status).toBe('opened');
+    expect(await store.refreshLockOnce()).toBe('lost');
+    expect(store.getState()?.readOnlyReason).toBeTruthy();
+
+    await fs.writeFile(settingsPath, validContent, 'utf8');
+    const retriedValidReadOnly = await store.retryLoadSettings();
+    expect(retriedValidReadOnly.settingsError).toBeNull();
+    expect(retriedValidReadOnly.readOnlyReason).toBeTruthy();
+    expect(retriedValidReadOnly.settings.customTunings.map((t) => t.name)).toEqual(['Drop C']);
+
+    await fs.rm(settingsPath);
+    const retriedMissingReadOnly = await store.retryLoadSettings();
+    expect(retriedMissingReadOnly.settingsError).toBeNull();
+    expect(retriedMissingReadOnly.readOnlyReason).toBeTruthy();
+    expect(retriedMissingReadOnly.settings.customTunings).toEqual([]);
+    await expect(fs.access(settingsPath)).rejects.toThrow();
+
+    await deviceB.close();
     await store.close();
   });
 });

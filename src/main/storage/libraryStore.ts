@@ -750,11 +750,7 @@ export class LibraryStore {
       } else {
         const parsed = SettingsSchema.safeParse(rawJson);
         if (!parsed.success) {
-          const reason = 'Invalid settings format';
-          if (this.openGeneration === generation && this.state) {
-            this.state = { ...this.state, settingsError: reason };
-          }
-          throw new Error(`Could not load settings.json: ${reason}`);
+          throw new Error('Invalid settings format');
         }
         settings = parsed.data;
       }
