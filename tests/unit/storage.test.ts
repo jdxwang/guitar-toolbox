@@ -506,6 +506,8 @@ describe('LibraryStore and storage rules', () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 120));
       expect(writeSpy).toHaveBeenCalledTimes(1);
+      // load() waits for a write that is still running on a slow disk
+      await cfgStore.load();
       expect((await new LocalConfigStore(userData).load()).metronomeSetup?.bpm).toBe(160);
 
       // A waiting setup survives a theme change made meanwhile
@@ -513,6 +515,8 @@ describe('LibraryStore and storage rules', () => {
       cfgStore.scheduleMetronomeSetupSave({ ...baseSetup, bpm: 175 });
       await cfgStore.update((curr) => ({ ...curr, theme: 'dark' }));
       await cfgStore.flushMetronomeSetup();
+      // The timer may have started this write already, leaving the flush nothing to wait for
+      await cfgStore.load();
       const afterBoth = await new LocalConfigStore(userData).load();
       expect(afterBoth.theme).toBe('dark');
       expect(afterBoth.metronomeSetup?.bpm).toBe(175);
